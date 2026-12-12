@@ -1,0 +1,148 @@
+`timescale 1ns / 1ps
+module fragments (
+    input wire clk,
+    reset,
+    input wire clear,
+    input wire [9:0] clear_x,
+    input wire valid,
+    input wire [9:0] x,
+    input wire [2:0] face,
+    input wire signed [31:0] q,
+    uq,
+    vq,
+    output wire write_valid,
+    output wire [9:0] write_x,
+    output reg [15:0] write_color
+);
+    // Even/odd banks allow both pixels of a pair to clear on one clock.
+    reg [17:0] depth_even[0:359], depth_odd[0:359];
+    reg [17:0] depth_even0, depth_odd0;
+    reg odd0;
+    wire [17:0] z0 = odd0 ? depth_odd0 : depth_even0;
+    reg [17:0] reciprocal[0:1023];
+    reg [15:0] texture[0:4095];
+    initial begin
+        $readmemh("assets/reciprocal.hex", reciprocal);
+        $readmemh("assets/texture.hex", texture);
+    end
+    wire [17:0] sample_q = q[29:12];
+    wire [17:0] sample_u = uq < 0 ? 18'd0 : (uq > q ? sample_q : uq[29:12]);
+    wire [17:0] sample_v = vq < 0 ? 18'd0 : (vq > q ? sample_q : vq[29:12]);
+    // Normalization, ROM access, multiplication and address generation have
+    // separate registers. Every stage accepts a new fragment every clock.
+    reg [17:0] norm0, norm1;
+    reg [3:0] high_shift0, high_shift1, low_shift1;
+    reg [3:0] low_shift;
+    always_comb begin
+        casez (norm0[17:9])
+            9'b1????????: low_shift = 0;
+            9'b01???????: low_shift = 1;
+            9'b001??????: low_shift = 2;
+            9'b0001?????: low_shift = 3;
+            9'b00001????: low_shift = 4;
+            9'b000001???: low_shift = 5;
+            9'b0000001??: low_shift = 6;
+            9'b00000001?: low_shift = 7;
+            default: low_shift = 8;
+        endcase
+    end
+    wire [17:0] normalized1 = norm1 << low_shift1;
+    reg [9:0] enables;
+    reg [9:0] xx[0:9];
+    reg [17:0] qq[0:9];
+    reg [2:0] ff[0:9];
+    reg [4:0] right_shift2, right_shift3, right_shift4, right_shift5;
+    reg [1:0] fine_shift6;
+    reg [9:0] index2;
+    reg [17:0] u0, v0, u1, v1, u2, v2, u3, v3, r3, z1, z2, z3;
+    reg [35:0] pu4, pv4, pu5, pv5, pu6, pv6, pu7, pv7;
+    reg [11:0] address8;
+    reg pass4, pass5, pass6, pass7, pass8, pass9;
+    reg [15:0] color9;
+    integer j;
+    assign write_valid = enables[9] && pass9;
+    assign write_x = xx[9];
+    always_comb begin
+        case (ff[9])
+            0: write_color = color9;
+            1: write_color = {color9[4:0], color9[10:5], color9[15:11]};
+            2: write_color = {color9[10:6], color9[4:0], color9[5], color9[15:11]};
+            3: write_color = {color9[15:11], 1'b0, color9[10:6], color9[4:0]};
+            4: write_color = {1'b0, color9[15:12], color9[10:5], color9[4:0]};
+            default: write_color = {color9[15:11], color9[10:5], 1'b0, color9[4:1]};
+        endcase
+    end
+    always @(posedge clk) begin
+        if (clear) begin
+            depth_even[clear_x[9:1]] <= 0;
+            depth_odd[clear_x[9:1]]  <= 0;
+        end else if (write_valid) begin
+            if (xx[9][0]) depth_odd[xx[9][9:1]] <= qq[9];
+            else depth_even[xx[9][9:1]] <= qq[9];
+        end
+        if (valid) begin
+            depth_even0 <= depth_even[x[9:1]];
+            depth_odd0 <= depth_odd[x[9:1]];
+            odd0 <= x[0];
+        end
+        r3 <= reciprocal[index2];
+        color9 <= texture[address8];
+        if (reset) enables <= 0;
+        else begin
+            enables <= {enables[8:0], valid && q > 0};
+            xx[0] <= x;
+            qq[0] <= sample_q;
+            ff[0] <= face;
+            // First normalize by either zero or nine bits, then determine the
+            // remaining shift in a separate cycle (a nine-bit priority encoder).
+            norm0 <= |sample_q[17:9] ? sample_q : sample_q << 9;
+            high_shift0 <= |sample_q[17:9] ? 4'd0 : 4'd9;
+            u0 <= sample_u;
+            v0 <= sample_v;
+            norm1 <= norm0;
+            low_shift1 <= low_shift;
+            high_shift1 <= high_shift0;
+            u1 <= u0;
+            v1 <= v0;
+            z1 <= z0;
+            index2 <= normalized1[16:7];
+            right_shift2 <= 5'd28 - ({1'b0, high_shift1} + {1'b0, low_shift1});
+            u2 <= u1;
+            v2 <= v1;
+            z2 <= z1;
+            u3 <= u2;
+            v3 <= v2;
+            z3 <= z2;
+            right_shift3 <= right_shift2;
+            pu4 <= u3 * r3;
+            pv4 <= v3 * r3;
+            right_shift4 <= right_shift3;
+            pass4 <= qq[3] > z3;
+            // Explicit fabric registers isolate DSP output delay from shifts.
+            pu5 <= pu4;
+            pv5 <= pv4;
+            right_shift5 <= right_shift4;
+            pass5 <= pass4;
+            pu6 <= pu5 >> {right_shift5[4:2], 2'b00};
+            pv6 <= pv5 >> {right_shift5[4:2], 2'b00};
+            fine_shift6 <= right_shift5[1:0];
+            pass6 <= pass5;
+            pu7 <= pu6 >> fine_shift6;
+            pv7 <= pv6 >> fine_shift6;
+            pass7 <= pass6;
+            address8 <= {(|pv7[35:6] ? 6'd63 : pv7[5:0]), (|pu7[35:6] ? 6'd63 : pu7[5:0])};
+            pass8 <= pass7;
+            pass9 <= pass8;
+            for (j = 1; j < 10; j = j + 1) begin
+                xx[j] <= xx[j-1];
+                qq[j] <= qq[j-1];
+                ff[j] <= ff[j-1];
+            end
+        end
+    end
+    // synthesis translate_off
+    always @(posedge clk)
+        if (!reset && clear && (clear_x[0] || clear_x >= 720))
+            $fatal(1, "depth clear must address an even pixel pair");
+    // synthesis translate_on
+endmodule

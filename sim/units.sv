@@ -1,0 +1,138 @@
+`timescale 1ns/1ps
+module units;
+    reg clk=0;
+    always #5 clk=~clk;
+    reg reset=1, start=0;
+    reg signed [63:0] numerator,denominator;
+    wire busy,done;
+    wire signed [63:0] quotient,remainder;
+    divider d(.*);
+    wire signed [63:0] quotient32,remainder32,quotient53,remainder53;
+    divider #(.DIVISOR_WIDTH(32),.NUMERATOR_WIDTH(32)) d32(
+        .clk(clk),.reset(reset),.start(start),.numerator(numerator),.denominator(denominator),
+        .busy(),.done(),.quotient(quotient32),.remainder(remainder32));
+    divider #(.DIVISOR_WIDTH(32),.NUMERATOR_WIDTH(53)) d53(
+        .clk(clk),.reset(reset),.start(start),.numerator(numerator),.denominator(denominator),
+        .busy(),.done(),.quotient(quotient53),.remainder(remainder53));
+    task automatic check_div(input signed [63:0] n,v);
+        begin
+            @(negedge clk); numerator=n; denominator=v; start=1;
+            @(negedge clk); start=0; numerator=64'h5a5a; denominator=7;
+            wait(done); #1;
+            if(quotient!==n/v || remainder!==n%v) $fatal(1,"divider %d / %d",n,v);
+            if(n>=-64'sh80000000 && n<=64'sh7fffffff && v>=-64'sh80000000 && v<=64'sh7fffffff)
+                if(quotient32!==n/v || remainder32!==n%v) $fatal(1,"32-bit divider %d / %d",n,v);
+            if(n>=-64'sh10000000000000 && n<=64'shfffffffffffff && v>=-64'sh80000000 && v<=64'sh7fffffff)
+                if(quotient53!==n/v || remainder53!==n%v) $fatal(1,"53-bit divider %d / %d",n,v);
+        end
+    endtask
+
+    reg clear=0, valid=0;
+    reg [9:0] clear_x=0,x=0;
+    reg [2:0] face=0;
+    reg signed [31:0] q=0,uq=0,vq=0;
+    wire write_valid;
+    wire [9:0] write_x;
+    wire [15:0] write_color;
+    fragments f(.*);
+    integer writes=0;
+    always @(posedge clk) if(write_valid) begin
+        if(write_x>=720 || ^write_color===1'bx) $fatal(1,"invalid shader write");
+        // Powers of two make u=1/2, v=1/4 exactly representable. Midpoint
+        // reciprocal lookup samples just below texel (32,16), at (31,15).
+        if(write_x>=202 && write_x<218 && write_color!==16'h320c)
+            $fatal(1,"perspective normalization at x=%d: %h",write_x,write_color);
+        writes=writes+1;
+    end
+    task automatic fragment(input integer depth_value, address);
+        begin
+            @(negedge clk); q=depth_value<<12; uq=depth_value<<11; vq=depth_value<<10; x=address; valid=1;
+            @(negedge clk); valid=0;
+            repeat(12) @(negedge clk);
+        end
+    endtask
+
+    reg de=0;
+    reg [7:0] data=0;
+    reg [1:0] control=0;
+    wire [9:0] symbol;
+    tmds_encoder t(.*);
+    integer actual_disparity=0;
+    reg [7:0] decoded,qm;
+    integer j,n,k;
+    reg [9:0] expected_control;
+    task automatic check_tmds(input [7:0] value,input active,input [1:0] ctl);
+        begin
+            @(negedge clk); data=value; de=active; control=ctl;
+            @(posedge clk); #1;
+            if(!active) begin
+                case(ctl)
+                    0:expected_control=10'b1101010100;
+                    1:expected_control=10'b0010101011;
+                    2:expected_control=10'b0101010100;
+                    3:expected_control=10'b1010101011;
+                endcase
+                if(symbol!==expected_control) $fatal(1,"TMDS control");
+                actual_disparity=0;
+            end else begin
+                qm=symbol[9] ? ~symbol[7:0] : symbol[7:0];
+                decoded[0]=qm[0];
+                for(j=1;j<8;j=j+1) decoded[j]=qm[j]^qm[j-1]^!symbol[8];
+                if(decoded!==value) $fatal(1,"TMDS decode value=%h symbol=%b decoded=%h qm=%b",value,symbol,decoded,qm);
+                for(j=0;j<10;j=j+1) actual_disparity=actual_disparity+(symbol[j] ? 1 : -1);
+                if(actual_disparity>8 || actual_disparity< -8 || actual_disparity!=$signed(t.disparity))
+                    $fatal(1,"TMDS disparity %d internal %d",actual_disparity,$signed(t.disparity));
+            end
+        end
+    endtask
+    initial begin
+        repeat(4) @(negedge clk); reset=0;
+        check_div(100,3); check_div(-100,3); check_div(100,-3); check_div(-100,-3);
+        check_div(-64'sh8000000000000000,1); check_div(64'sh7fffffffffffffff,17);
+        check_div(17,-64'sh8000000000000000);
+        check_div(-64'sh80000000,-1); check_div(-64'sh10000000000000,31);
+        for(n=0;n<200;n=n+1) begin
+            numerator={$random,$random}; denominator=$random;
+            if(denominator==0) denominator=1;
+            check_div(numerator,denominator);
+        end
+        for(n=0;n<128;n=n+1) begin
+            numerator=$signed($random); denominator=$signed($random);
+            if(denominator==0) denominator=1;
+            check_div(numerator,denominator);
+        end
+        for(n=0;n<128;n=n+1) begin
+            numerator=$signed({$random,$random})>>>12; denominator=$signed($random);
+            if(denominator==0) denominator=1;
+            check_div(numerator,denominator);
+        end
+        for(n=0;n<720;n=n+2) begin @(negedge clk); clear=1; clear_x=n; end
+        @(negedge clk); clear=0;
+        fragment(50000,20); fragment(40000,20); fragment(60000,20); fragment(60000,20);
+        if(writes!=2) $fatal(1,"near/far/equal depth %d writes",writes);
+        @(negedge clk); clear=1; clear_x=20;
+        @(negedge clk); clear=0;
+        fragment(40000,20);
+        if(writes!=3) $fatal(1,"depth clear");
+        for(n=0;n<32;n=n+1) begin
+            @(negedge clk); q=50000<<12; uq=25000<<12; vq=12500<<12; x=100+n; valid=1;
+        end
+        @(negedge clk); valid=0;
+        repeat(12) @(negedge clk);
+        if(writes!=35) $fatal(1,"stream throughput %d",writes);
+        fragment(50000,21); fragment(40000,21); fragment(60000,21);
+        if(writes!=37) $fatal(1,"odd-bank depth ordering");
+        @(negedge clk); clear=1; clear_x=20;
+        @(negedge clk); clear=0;
+        fragment(40000,20); fragment(40000,21);
+        if(writes!=39) $fatal(1,"paired even/odd depth clear");
+        for(n=2;n<18;n=n+1) fragment(1<<n,200+n);
+        if(writes!=55) $fatal(1,"normalization stream");
+        for(k=0;k<4;k=k+1) check_tmds(0,0,k);
+        for(k=0;k<4;k=k+1) for(n=0;n<256;n=n+1) check_tmds(n,1,0);
+        check_tmds(0,0,0);
+        $display("PASS signed divider, depth ordering/clear/streaming, all TMDS data/control symbols and disparity");
+        $finish;
+    end
+    initial begin #10000000; $fatal(1,"unit test timeout"); end
+endmodule
