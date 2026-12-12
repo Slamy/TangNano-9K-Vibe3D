@@ -1,103 +1,133 @@
-# Vibe3D — Tang Nano 9K scanline renderer
+# Vibe3D — serial-controlled Tang Nano 9K renderer
 
-Standalone SystemVerilog for the **GW1NR-LV9QN88PC6/I5 (GW1NR-9C)**. The FPGA transforms and draws an automatically rotating textured cube in **720×480p59.94 widescreen (16:9, CTA VIC 3)** through the board's HDMI connector. An HDMI AVI InfoFrame identifies the widescreen aspect ratio; no audio or HDCP is emitted.
+SystemVerilog for the **GW1NR-LV9QN88PC6/I5 (GW1NR-9C)**. A host sends projected textured triangles over the board's USB-UART. The FPGA performs triangle setup, vertical binning, perspective-correct texturing and depth testing, then emits **720×480p59.94 widescreen HDMI (CTA VIC 3)**.
 
-There is **no framebuffer**, external memory controller, CPU, or host-rendered geometry. The only pixel storage is two RGB565 color scanlines and one inverse-depth scanline. Texture, reciprocal and sine tables are initialized on-chip ROMs.
+There is **no framebuffer** or external-memory controller. Pixel storage consists of two RGB565 color scanlines and one inverse-depth scanline. There are **64 triangles per scene and three persistent 64×64 RGB565 texture slots**. Textures are not double-buffered; uploads to an in-use slot may tear. Scene changes are staged and applied during vertical blank.
+
+The standalone FPGA cube has been removed. Reset produces a black screen until the host presents a scene. The Python demo uploads textures once and handles cube transforms, clipping and projection on the PC.
 
 ## Build and run
 
-Run all commands from this directory. Simulation requires a C++ compiler, Verilator, Icarus Verilog, Python 3 and the packages in `requirements.txt`. The serializer test and board lint use the installed Gowin primitive libraries.
-
 ```sh
 python3 -m pip install -r requirements.txt
-make test                         # complete 512-frame animation and numerical checks
-make test FRAMES=8                # quicker simulation; checks available captured poses
-make synth                       # supplementary Yosys resource synthesis
-make gowin                       # Gowin synthesis, place-and-route and bitstream
-make program                     # load impl/pnr/vibe3d.fs into FPGA SRAM
+make test
+make gowin
+make program
+python3 tools/serial_demo.py --port /dev/ttyUSB1
 ```
 
-`GOWIN_HOME` defaults to `/opt/GOWIN/IDE`; override it with `make gowin GOWIN_HOME=/path/to/IDE`. `JOBS` controls simulator compilation parallelism. `make assets` regenerates the checked-in ROM initialization files deterministically.
+Use your board's actual serial-device path. List available ports with `python3 -m serial.tools.list_ports -v`; omit `--port` for automatic selection when exactly one matching device is present. The port must be available to your user and not open in another application.
 
-The command-line wrapper forces headless Qt (`offscreen`), uses the selected Gowin installation’s Qt plugins and libraries, and preloads system FreeType on this Linux installation. This overrides desktop Qt settings inherited from your terminal, including `QT_QPA_PLATFORM=xcb`. A working Gowin license is still required. `vibe3d.gprj` is also provided for the GUI; select `top` and SystemVerilog 2017 in synthesis options. The Tcl build sets these options explicitly.
+The default UART setting is **1,000,000 baud, 8N1**, without hardware flow control. The `UART_BAUD` top-level parameter can be changed when rebuilding; the client's `--baud` must match. FPGA RX is pin 18 and TX is pin 17, connected to the onboard BL702 USB bridge. No external serial wiring is required.
 
-After programming, LED 0 indicates completed geometry setup, LED 1 indicates a latched render/deadline failure, and LED 2 is a heartbeat. The button on pin 4 resets the design. LEDs 3–5 remain off.
-
-**Current hardware validation status:** RTL simulation, vendor serializer simulation, lint, Gowin synthesis and place-and-route pass. **Timing closes with zero setup and zero hold violations** at **63 MHz rendering, 27 MHz pixels and 135 MHz TMDS serialization**. Worst setup slack is **+2.370 ns**, worst hold slack **+0.539 ns**; recovery, removal and pulse-width checks are also positive. The placed design uses **5,436 / 8,640 logic resources** and **13 / 26 block RAMs**. The bitstream is `impl/pnr/vibe3d.fs`. The 720×480 widescreen mode was verified on a real display by the user. This build slows rotation to half speed.
-
-## Data flow
-
-The 480p widescreen format uses **32:27 pixel aspect ratio**, so its 720×480 stored samples display as 16:9. The projection uses a horizontal focal length of 337.5 samples and a vertical focal length of 400 samples, keeping cube faces square on the display. Simply stretching the old square-pixel projection would distort the cube.
-
-| Timing | Active | Front porch | Sync | Back porch | Total |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Horizontal samples | 720 | 16 | 62 | 60 | 858 |
-| Vertical lines | 480 | 9 | 6 | 30 | 525 |
-
-Both sync polarities are negative. The pixel clock is 27 MHz; refresh is 27,000,000 / (858×525) = 59.94006 Hz. Vertical sync transitions align with horizontal sync. These are standard CTA VIC 3 timings, shared with the 4:3 VIC 2 mode; the AVI packet distinguishes the 16:9 interpretation.
-
-```text
-frame setup → triangle edge/attribute tables → scanline span generator
-                                                ↓
-                                      perspective texture + depth
-                                                ↓
-                            alternating RGB565 line RAMs → TMDS
+```sh
+python3 tools/serial_demo.py --port /dev/ttyUSB1 --duration 20
+python3 tools/serial_demo.py --port /dev/ttyUSB1 --texture first.png --texture second.png --texture third.png
 ```
 
-- `geometry` rotates eight vertices around X and Y, translates the cube to camera-space z=5, projects with horizontal/vertical focal lengths of 337.5/400 samples, culls backfaces, and computes twelve triangle descriptors. Frame setup is serialized during vertical blanking. Its shared 18×18 multiplier has registered operands and products; coordinate differences, edge subtraction, top-left bias, and bounds comparisons have separate registers. Its 512-entry sine ROM has one synchronous read port. Nine-bit angles advance every video frame, preserving 59.94 fps motion at half the original rotation speed.
-- Triangle descriptors occupy one 512×32-bit block RAM, with seventeen words in each triangle's 32-word slot. The words contain Y bounds, screen origin, three attribute origins, three edge coefficient pairs, and six gradients. Only validity flags remain as per-triangle registers. This avoids replicating asynchronous multiport tables into distributed RAM and LUT multiplexers.
-- `renderer` streams each seventeen-word triangle descriptor at one word per clock through synchronous RAM and an output register. Valid bits and word-index tags travel with the data; an early Y-bounds rejection safely discards the remaining burst. The renderer clears color and depth two pixels per clock, clips each triangle against the requested scanline using its three edge inequalities, and emits only covered horizontal spans. Its shared origin-evaluation multiplier is 32×16 bits, with registered operands and 48-bit products. Edge sums, division-result capture, signed rounding, clipping comparisons, and bound updates occupy separate stages. Pixel-center samples and top-left edge inclusion avoid overlap and seams.
-- `fragments` consumes interpolated inverse depth `q=1/z`, `uq=u/z`, and `vq=v/z`. Its ten registered stages perform input clamping/coarse normalization, leading-zero encoding, fine normalization, reciprocal ROM read, two multiplications, DSP output capture, coarse shifting, fine shifting, address clamping, and texture ROM read. Throughput remains **one fragment per clock**. Nearest-neighbor texture coordinates clamp to 0–63. The diagnostic texture includes a checker/grid, asymmetric corner markers and per-face channel variations.
-- The 18-bit depth line starts at zero; a fragment replaces the existing value only when its `q` is larger. Each triangle drains the ten-stage fragment pipeline for twelve clocks before the next triangle starts. This explicitly prevents a later triangle from reading depth before an earlier triangle's pending write; there is no speculative depth forwarding.
-- Setup and scanline controllers use explicit one-hot state bits. Simulation checks that each controller has exactly one active state. A separate local-enable experiment reduced failing endpoint count but worsened placed Fmax, so the faster measured configuration is retained.
-- `video_core` renders line y+1 while displaying line y. Line zero is prepared on the final vertical-blank line. Each logical color scanline and the depth scanline are split into even/odd 360-sample RAM banks. A paired clear writes both parities; normal fragments update only their addressed sample. Scanout delays sample parity and coordinates alongside the synchronous RAM reads and video controls. Toggle handshakes transfer requests and completed-line tags; tags carry line number and frame generation. A bank is consumed only when its tag matches the displayed line. A missing line displays black and latches an error.
-- `hdmi_tx` inserts video preambles/guard bands and sends one AVI InfoFrame in vertical blank on line 480. The packet declares RGB, full range, underscan, 16:9 picture/active aspect, VIC 3, and no sample repetition. Its checksum and BCH parity are compile-time constants; TERC4 coding carries the header and four subpackets in a 32-clock data island. RGB still uses the existing TMDS encoders. This small packet sender needs no additional frame storage.
-- `top` uses both PLLs: **135 MHz** for serialization, divided by five to **27 MHz** for pixel timing/encoding, and an independent **63 MHz** renderer PLL. `OSER10` emits ten bits per sample using both edges: **270 Mbit/s per lane**. Loss of either PLL lock asynchronously asserts reset; release is synchronized independently in the render and pixel domains.
+Images are converted to 64×64 RGB565. The demo prints actual scene updates per second and rendering cost. Animation uses elapsed time. **HDMI refresh remains 59.94 Hz; scene update rate depends on serial bandwidth, triangle count, validation and USB latency.** At 8N1, 1 Mbaud carries at most 100,000 bytes/s before protocol overhead; 64 triangles require 3,200 payload bytes. The most recently accepted scene is redrawn between updates.
 
-The pixel and serializer clocks share a PLL; the renderer has a separate PLL. The SDC times all rendering, encoding, serializer inputs and line RAMs. It excludes only the first stage of each intentional toggle synchronizer. Request and completion bundles are limited to **20 ns** propagation and exempted from same-edge hold checks: receivers latch requests at least two render periods (31.746 ns) after launch and completions at least two pixel periods (74.074 ns) after launch. Bundles remain unchanged until the next scanline. There are no blanket inter-clock false paths or relaxed rendering paths.
+`make gowin` uses Gowin EDA at `/opt/GOWIN/IDE` and a working license. Override the installation with `GOWIN_HOME=/path/to/IDE`. The wrapper forces Qt's `offscreen` mode, selects Gowin's Qt plugins/libraries and preloads system FreeType on this Linux installation. You can also open `vibe3d.gprj` in Gowin EDA. The generated bitstream is `impl/pnr/vibe3d.fs`; `make program` loads it into SRAM with openFPGALoader. Programming is separate from building.
 
-## Numeric and scheduling contract
+LED 0 indicates renderer readiness, LED 1 is a latched render/deadline fault, and LED 2 is a heartbeat. The button on pin 4 resets the design and clears serial/scene state. Texture RAM contents survive a button reset; power-up/programming initializes diagnostic textures.
 
-| Quantity | Representation |
-| --- | --- |
-| Model / camera coordinates | signed integer scaled by 4096 |
-| Sine / cosine | signed 16-bit, scaled by 16384 |
-| Screen vertex coordinates | signed 16-bit, 4 fractional bits |
-| Vertex inverse depth and UV products | unsigned 18-bit, 18 fractional bits |
-| Attribute accumulators and per-pixel gradients | signed 32-bit, 30 fractional bits |
-| Normalized reciprocal | 1024×18-bit midpoint ROM, 17 fractional bits |
-| Line color / depth | 720×16-bit RGB565 / 720×18-bit inverse depth |
+The current placed build uses **7,432 / 8,640 logic resources**, **26 / 26 block RAMs** and **6 / 10 DSP resources**. Timing passes at 63 MHz rendering, 27 MHz pixels and 135 MHz serialization, with zero setup/hold violations; minimum setup/hold slack is **+1.393 / +0.446 ns**. Recovery, removal and pulse-width checks also pass. The measured render-domain Fmax is 69.059 MHz. These are implementation results; board acceptance of this serial-driven version remains to be done.
 
-Frame setup stores gradients with twelve guard bits beyond vertex attributes. Attribute origin evaluation uses wide intermediate products before shifting into the accumulators. Frame setup's divider processes 53 numerator bits; the scanline divider processes 32. Both use 32-bit divisor/remainder datapaths, with input normalization and output sign correction separated from the restoring loop. Each iteration derives its quotient bit from a single subtraction's borrow, avoiding a comparator followed by a subtractor. The module keeps 64-bit signed ports; `NUMERATOR_WIDTH` and `DIVISOR_WIDTH` default to 64 for standalone use. Inputs must fit the configured widths. The loop takes one clock per numerator bit, plus normalization and sign-correction clocks.
+## Python API
 
-Triangle area must be positive for the selected winding. Triangles smaller than 16 square subpixel units, or with gradients outside the signed accumulator range, are discarded. The bounded demo keeps all vertices inside the viewport and ahead of the camera for every rotation; arbitrary near-plane clipping, off-screen geometry and arbitrary scene workloads are not implemented. UVs are attached per face even though positions are shared.
+```python
+import sys
+sys.path.insert(0, 'tools')
+from vibe3d import Client, Triangle, Vertex, image_texture
 
-Each line lasts 858 pixel clocks, or **2,002 renderer clocks** at 63 MHz. The implementation and tests require completion in fewer than **1,800 clocks**, reserving at least 202 clocks for request/completion synchronization and scanout handoff. Background and depth clearing run together for **360 clocks**. The renderer write interface asserts `write_pair` during clearing, with an even `write_x` identifying both adjacent samples; ordinary fragment writes have `write_pair=0`. Frame transforms are frozen during active video; animation advances once per frame with a 512-frame period (about 8.54 seconds); rotation runs at half the original speed with a distinct pose every video frame.
+with Client('/dev/ttyUSB1') as fpga:
+    fpga.upload_texture(0, image_texture('texture.png'))
+    result = fpga.present([
+        Triangle((Vertex(100, 100, 0.2, 0, 0),
+                  Vertex(300, 100, 0.1, 1, 0),
+                  Vertex(100, 300, 0.2, 0, 1)), texture=0)
+    ])
+    print(result, fpga.status())
+    # fpga.clear() presents an empty scene.
+```
+
+`Vertex` contains screen X/Y in stored pixel samples, positive inverse camera depth, and normalized U/V. The client applies one common inverse-depth scale to the entire scene, quantizes coordinates, normalizes winding and packs vertices. It checks the resulting Q30 gradients too: nearly edge-on triangles can overflow even with valid vertices. When needed, the client reduces the common q/uq/vq scale and requantizes the whole scene, preserving perspective and relative depth. Scenes that cannot fit both depth and gradient precision fail on the host before submission. Low-level callers must clip to the viewport themselves. The cube demo includes near-plane and viewport polygon clipping; screen clipping interpolates q/uq/vq to preserve perspective.
+
+The output has **32:27 pixel aspect ratio**. The demo uses horizontal/vertical focal lengths of 337.5/400 samples so the cube has the intended physical proportions on a 16:9 screen.
+
+A failed draw command poisons the staged scene: restart with `BEGIN_SCENE` or abandon it with `ABORT_SCENE`. Budget rejection preserves the usable staged scene and the displayed scene. `DeviceError.status == 6` includes the maximum predicted cost and busiest line.
+
+## Scene scheduling and hardware
+
+A frame has 858×525 sample periods at 27 MHz. Horizontal timing is 720 active, 16 front porch, 62 sync and 60 back porch; vertical timing is 480 active, 9 front porch, 6 sync and 30 back porch. Both sync polarities are negative. The HDMI transmitter sends video preambles/guards and an AVI InfoFrame specifying VIC 3, 16:9 and full-range RGB. There is no audio or HDCP.
+
+Rendering runs at 63 MHz. A scanline allows **2,002 render clocks**, and admission requires a predicted cost **below 1,800 clocks**, leaving time for synchronized request/completion handoff. Clearing color and depth takes 360 clocks through even/odd RAM banking. The renderer interpolates q, uq and vq, uses the reciprocal ROM for perspective correction, clamps texture coordinates, and depth-tests before writing RGB565. Equal depth preserves the earlier submitted primitive.
+
+Viewport validation bounds edge coefficients and clipping numerators. The scanline divider therefore uses a 29-bit numerator and 17-bit divisor; triangle-gradient setup uses 53/28 bits. Descriptor reads include a registered bank-multiplexer stage and three-cycle valid/tag tracking, including explicit flushes after early rejection.
+
+Each scene contains compact eighteen-word descriptors. Sixty eight-line bands each hold a 64-bit candidate mask. The renderer traverses candidate bits in submission order, rejects exact Y-bound misses, clips spans using top-left edge rules and renders covered samples at one fragment per clock.
+
+`PRESENT` runs an independent validator against the inactive scene while the active renderer keeps displaying. It uses the same scanline state machine and edge arithmetic, omits the shader, and charges the full virtual span cost without iterating every pixel. The maximum measured virtual cost plus two clocks is the admission bound. It includes clearing, bin reads/traversal, descriptor reads, clipping, attribute-origin scheduling and pipeline drains. **64 triangles is storage capacity, not a promise that 64 overlapping triangles fit a scanline.**
+
+Accepted scenes switch banks, bins and background during vertical blank, before line-zero rendering. A rejected scene leaves the active scene unchanged. Unexpected runtime deadline failure remains latched on LED 1 and in status.
+
+| Block RAM allocation | Blocks |
+| --- | ---: |
+| Two parity-banked color scanlines | 4 |
+| One parity-banked depth scanline | 2 |
+| Reciprocal table | 1 |
+| Three persistent textures | 12 |
+| Two descriptor banks | 6 |
+| Both scenes' bin masks | 1 |
+| **Total** | **26 / 26** |
+
+Explicit 512-word descriptor banks avoid rounding the compact storage to a larger power of two. Packet payload storage uses distributed RAM. Texture RAM has separate read/write ports, so uploads do not stall rasterization. The two PLLs generate 135 MHz serialization / 27 MHz pixels and an independent 63 MHz render clock. Existing toggle synchronizers and stable-payload constraints handle the pixel/render crossing; UART RX has a two-flop synchronizer. No blanket inter-clock timing exceptions are used.
+
+## Wire protocol, version 1
+
+Each packet is `COBS(raw) + 0x00`. Raw bytes are:
+
+| Field | Bytes |
+| --- | ---: |
+| Version = 1 | 1 |
+| Opcode | 1 |
+| Sequence ID | 2 |
+| Payload length, maximum 256 | 2 |
+| Payload | 0–256 |
+| CRC-16/CCITT-FALSE of header and payload | 2 |
+
+Multibyte fields, including CRC, are little-endian. CRC uses polynomial 0x1021 and initial value 0xffff, without reflection or final XOR. Invalid COBS, version, length or CRC causes packet discard. An incomplete packet times out after 100 ms. A zero delimiter resynchronizes the parser. The host uses stop-and-wait with a default two-second timeout and three attempts. The FPGA replays the cached response for a repeated last sequence/opcode/length/CRC fingerprint, preventing duplicate draw insertion.
+
+Response opcode is request opcode OR 0x80; sequence matches the request. The first payload byte is status. Send no new command before its response. Texture chunks and draw batches are applied only after complete packet validation. A valid draw batch can fail during triangle setup; that poisons the staged scene rather than permitting partial presentation.
+
+| Opcode | Command | Request payload |
+| --- | --- | --- |
+| 0x01 | HELLO | Empty |
+| 0x02 | GET_STATUS | Empty |
+| 0x10 | BEGIN_SCENE | RGB565 background, u16 |
+| 0x11 | DRAW_TRIANGLES | 1–5 triangle records, 50 bytes each |
+| 0x12 | PRESENT | Empty; response waits for validation and frame-boundary switch |
+| 0x13 | ABORT_SCENE | Empty |
+| 0x20 | WRITE_TEXTURE | Slot u8, texel offset u16, count u8, then count RGB565 u16 values |
+
+A triangle record is texture ID u8 (0–2), reserved zero u8, then three vertices. Each vertex is X i16, Y i16, q u32, uq u32, vq u32. X/Y have four fractional bits and must be in [0,11520] / [0,7680]. Attribute fields must contain at most 18 bits: q is [4,262143], uq and vq are [0,q]. Positive signed screen area is the front winding; area below sixteen square subpixel units is discarded as degenerate. The client normalizes winding. Setup rejects gradients outside signed Q30 range. Each submitted record consumes a slot, including degenerates.
+
+Textures are row-major 64×64, top-left origin, U increasing right and V increasing down. Each write carries 1–126 texels and stays within one slot. Texture writes may target an active slot and persist across scene changes. The FPGA does not retain extra texture copies.
+
+All responses below include status as byte zero:
+
+- **HELLO**, 16 bytes: status u8, version u8, capacity u8, texture slots u8, width u16, height u16, baud u32, line limit u16, physical line clocks u16.
+- **GET_STATUS**, 14 bytes: status u8, active generation u16, flags u8, staged triangle count u8, active predicted maximum u16, busiest validation line u16, measured rendering maximum u16, deadline fault u8, protocol error count u16. Flag bits 0/1/2 mean active scene / building scene / poisoned scene.
+- **Successful PRESENT**, 7 bytes: status u8, active generation u16, predicted maximum u16, busiest line u16.
+- **Rejected PRESENT**, 5 bytes: status 6 u8, predicted maximum u16, busiest line u16.
+- Other responses contain only the status byte.
+
+Status values: 0 success, 1 unknown command, 2 invalid payload, 3 no usable staged scene, 4 triangle capacity exceeded, 5 invalid vertex/arithmetic overflow, 6 scanline budget exceeded. Invalid texture commands have no write side effects. `BEGIN_SCENE` resets staged state; `ABORT_SCENE` does not affect the active scene.
 
 ## Verification
 
-`make test` checks:
+`make test` runs divider, depth/texture pipeline and TMDS unit tests; Gowin's OSER10 model; a receiver-style HDMI packet/pixel decoder; Python protocol/client tests; and UART-to-video integration through actual serialized bits. The UART integration covers all three texture uploads, retries, corrupted/truncated packets, scene commits, 64 descriptors across all RAM banks, over-budget rejection, invalid attributes, depth ordering, randomized triangles, viewport boundaries and extreme depth range. Rendered frames are compared pixel-for-pixel against an independent edge-function software rasterizer. Accepted rendering cost is checked against the validator's bound. Short scene runs sweep all fourteen relative pixel/render clock phases and UART bit periods of 62–64 clocks around the nominal 63. Scene switches must occur in raster vertical blank, and the first complete frame after each switch is checked. Forced renderer starvation and reset recovery are tested too.
 
-- Signed division with extreme values, all sign combinations and 456 randomized operand pairs, including the 32-, 53- and 64-bit numerator configurations. Inputs change immediately after acceptance to check the input pipeline's isolation.
-- Near/far/equal depth ordering in both parity banks, paired depth clear, one-fragment-per-clock throughput, and perspective normalization across powers of two from 4 through 131,072.
-- All 256 TMDS input values over repeated streams, all control symbols, decoding and running disparity.
-- Gowin's actual `OSER10` simulation model: least-significant-bit-first serialization, forwarded-clock framing, complementary output pins and channel alignment.
-- A receiver-style HDMI test decodes 960 active RGB lines and three AVI packets, checks preamble/guard lengths, sync carriage, independent BCH syndromes, InfoFrame checksum, VIC 3, 16:9 aspect and full RGB range.
-- All 480 scanlines of all 512 animation frames for bounds and deadlines; frame setup deadlines and the absence of repeated consecutive images are checked too.
-- Nine captured poses against a separately implemented edge-function software rasterizer, with exact RGB565 sample agreement. Continuous UV error includes attribute, gradient and reciprocal quantization and must remain below 0.25 texel against exact barycentrics of the quantized vertices. An independent floating-point geometry path checks silhouettes within one sample. The front-facing cube is checked for square physical proportions after 32:27 aspect correction.
-- Complete video timing, coordinate/RGB/sync alignment and exact first-frame scanout at the real 63 MHz / 27 MHz clock ratio across fourteen relative clock phases; each phase also tests forced renderer starvation and reset recovery into active video.
-- An end-to-end video run through all 512 animation frames, including the busiest scanlines, with exact scanout comparisons for frontal and oblique frames. Quick runs with `FRAMES<38` omit this longer test.
+Logs and generated references are under `build/`. `make host` runs Python tests alone, including 51,200 cube poses with subframe angular steps; `make precision` reproduces an overflowing raw triangle and verifies four corrected poses against RTL and software rasterization; `make serial` runs the UART integration and phase sweep. `make lint` uses Gowin primitive declarations. `make synth` supplies supplementary Yosys synthesis; Gowin's placed reports in `impl/pnr/` determine actual resource usage and timing. Gowin uses area optimization for synthesis, timing-prioritized placement (option 2), and routing option 1. Select the same options for a GUI build, or run the supplied Tcl script. The clock constraints remain unchanged. `make gowin` checks the placed timing report and fails if setup, hold, recovery, removal or pulse-width checks fail, even if Gowin emitted a bitstream.
 
-The tested implementation's maximum line cost is **1,734 clocks**, leaving **268 clocks (4.25 µs)** before the physical line deadline. Maximum setup cost is **4,343 clocks**, compared with approximately **88,000** available before the line-zero request. The captured poses' maximum measured continuous UV error is **0.03171 texel**.
-
-Generated raw images are `build/frame_<pose>.png` (720×480), with matching little-endian RGB565 captures. **`build/frame_<pose>.display.png` is the 16:9 display preview**, rescaled to 1280×720 to show the intended physical proportions. Logs are under `build/`. Lint suppresses width diagnostics because fixed-point narrowing and signed widening are deliberate; numerical tests exercise their effect. Other default Verilator warnings fail the lint target.
-
-After placement and routing the design uses **5,436 / 8,640 logic resources**, including 4,080 LUTs, 1,038 ALUs and 53 RAM16s, with 3,159 registers and **13 / 26 block RAMs**. Both PLLs are used. The renderer's reported Fmax is **74.056 MHz** against its **63 MHz** constraint; the pixel domain reports **40.801 MHz** against **27 MHz**. Gowin's reports under `impl/` are the authority for actual utilization and speed.
-
-## Board acceptance still required
-
-The 720×480 widescreen version works on the user’s real display. This slower-rotation build still needs a display test. After rebuilding, inspect `impl/pnr/vibe3d.tr` for the 63 MHz renderer, 27 MHz pixel clock and 135 MHz serializer clock, including cross-clock and reset-release checks. Program a connected Tang Nano 9K and verify stable monitor sync, texture perspective, shared-edge continuity, rotation without tearing, and an unlit error LED over multiple animation periods. Exercise the reset button and power cycle as well.
-
-Pin assignments follow the [Sipeed HDMI example](https://github.com/sipeed/TangNano-9K-example/blob/main/hdmi/src/hdmi.cst) and [Apicula board constraints](https://github.com/YosysHQ/apicula/blob/main/examples/tangnano9k.cst). The design targets the board's GW1NR-9C device revision.
-
-The AVI transport follows [HDMI 1.3, sections 5.2–5.4](https://fpga.mit.edu/6205/_static/F24/default_files/CEC_HDMI_Specification.pdf); [CTA timing/aspect reference](https://en.wikipedia.org/wiki/Extended_Display_Identification_Data).
+The previous standalone widescreen cube was verified on the user's display. This host-driven bitstream needs board acceptance: program it, run the Python cube, check perspective and stable sync, upload a texture while rendering, submit/reject a heavy scene, and exercise reset. Inspect `impl/pnr/vibe3d.tr` for setup, hold and reset-release timing before programming a rebuilt image.

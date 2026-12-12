@@ -1,7 +1,9 @@
 `timescale 1ns / 1ps
-module top (
+module top #(parameter UART_BAUD=1000000) (
     input wire clk,
     reset_n,
+    input wire uart_rx,
+    output wire uart_tx,
     output wire [3:0] hdmi_p,
     hdmi_n,
     output wire [5:0] led_n
@@ -109,7 +111,8 @@ module top (
     wire [7:0] r, g, b;
     wire de, hs, vs, ready, error;
     wire [9:0] video_x, video_y;
-    video_core core (
+    video_core #(.UART_BAUD(UART_BAUD)) core (
+        .uart_rx(uart_rx), .uart_tx(uart_tx),
         .render_clk(render_clk),
         .pixel_clk(pixel_clk),
         .reset_render(rf[2]),

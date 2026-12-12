@@ -1,10 +1,12 @@
 `timescale 1ns / 1ps
 // Portable core. Only clocks and physical TMDS serialization are board specific.
-module video_core (
+module video_core #(parameter UART_BAUD=1000000) (
     input wire render_clk,
     pixel_clk,
     reset_render,
     reset_pixel,
+    input wire uart_rx,
+    output wire uart_tx,
     output reg [7:0] red,
     green,
     blue,
@@ -17,7 +19,7 @@ module video_core (
     video_y,
     output wire geometry_ready,
     output wire deadline_error,
-    output wire [12:0] max_cycles
+    output wire [15:0] max_cycles
 );
     // Two scanlines, each split into even/odd pixels for paired clearing.
     reg [15:0] line0_even[0:359], line0_odd[0:359];
@@ -35,25 +37,31 @@ module video_core (
     wire render_busy, render_done, write_valid, write_pair;
     wire [ 9:0] write_x;
     wire [15:0] write_color;
-    wire [12:0] cycles;
+    wire [15:0] cycles;
     reg error_render, error_pixel;
+    (* async_reg="true" *) reg [1:0] pixel_fault_sync;
     assign deadline_error = error_pixel || error_sync[1];
+    wire [10:0] descriptor_address;
+    wire [31:0] descriptor_data;
+    wire [7:0] bin_address;
+    wire [15:0] bin_data, background;
+    wire texture_write;
+    wire [13:0] texture_address;
+    wire [15:0] texture_data;
+    assign geometry_ready=1'b1;
+    scene #(.BAUD(UART_BAUD)) commands (
+        .clk(render_clk),.reset(reset_render),.frame_start(frame_sync[1]!=frame_seen),
+        .uart_rx(uart_rx),.uart_tx(uart_tx),.descriptor_address(descriptor_address),
+        .descriptor_data(descriptor_data),.bin_address(bin_address),.bin_data(bin_data),
+        .background(background),.texture_write(texture_write),.texture_address(texture_address),
+        .texture_data(texture_data),.measured_max(max_cycles),.deadline_error(error_render || pixel_fault_sync[1]));
     renderer draw (
-        .clk(render_clk),
-        .reset(reset_render),
-        .frame_start(frame_sync[1] != frame_seen),
-        .line_start(line_start),
-        .line_y(job_y),
-        .geometry_ready(geometry_ready),
-        .busy(render_busy),
-        .done(render_done),
-        .write_valid(write_valid),
-        .write_x(write_x),
-        .write_color(write_color),
-        .write_pair(write_pair),
-        .cycles(cycles),
-        .max_cycles(max_cycles)
-    );
+        .clk(render_clk),.reset(reset_render),.line_start(line_start),.line_y(job_y),
+        .background(background),.descriptor_address(descriptor_address),.descriptor(descriptor_data),
+        .bin_address(bin_address),.bin_data(bin_data),.texture_write(texture_write),
+        .texture_address(texture_address),.texture_data(texture_data),
+        .busy(render_busy),.done(render_done),.write_valid(write_valid),.write_x(write_x),
+        .write_color(write_color),.write_pair(write_pair),.cycles(cycles),.max_cycles(max_cycles));
     always @(posedge render_clk) begin
         if (write_valid) begin
             if (job_y[0]) begin
@@ -65,6 +73,7 @@ module video_core (
             end
         end
         if (reset_render) begin
+            pixel_fault_sync<=0;
             frame_sync <= 0;
             request_sync <= 0;
             frame_seen <= 0;
@@ -77,6 +86,7 @@ module video_core (
             ready_y <= 0;
             ready_generation <= 0;
         end else begin
+            pixel_fault_sync<={pixel_fault_sync[0],error_pixel};
             frame_sync   <= {frame_sync[0], frame_toggle};
             request_sync <= {request_sync[0], request_toggle};
             frame_seen   <= frame_sync[1];

@@ -18,3 +18,7 @@ set_false_path -hold -from [get_regs {core/request_y* core/request_generation*}]
 set_max_delay -from [get_regs {core/ready_y* core/ready_generation*}] -to [get_regs {core/bank_y* core/bank_generation* core/bank_valid*}] 20
 set_false_path -hold -from [get_regs {core/ready_y* core/ready_generation*}] -to [get_regs {core/bank_y* core/bank_generation* core/bank_valid*}]
 set_false_path -from [get_ports {reset_n}]
+
+# Asynchronous UART input: only the first synchronizer stage is exempt.
+set_false_path -to [get_regs {core/commands/link/port0/rx_sync_0*}]
+set_false_path -to [get_regs {core/pixel_fault_sync_0*}]

@@ -7,6 +7,9 @@ module fragments (
     input wire valid,
     input wire [9:0] x,
     input wire [2:0] face,
+    input wire texture_write,
+    input wire [13:0] texture_address,
+    input wire [15:0] texture_data,
     input wire signed [31:0] q,
     uq,
     vq,
@@ -20,10 +23,13 @@ module fragments (
     reg odd0;
     wire [17:0] z0 = odd0 ? depth_odd0 : depth_even0;
     reg [17:0] reciprocal[0:1023];
-    reg [15:0] texture[0:4095];
+    reg [15:0] texture0[0:4095], texture1[0:4095], texture2[0:4095];
     initial begin
         $readmemh("assets/reciprocal.hex", reciprocal);
-        $readmemh("assets/texture.hex", texture);
+        $readmemh("assets/texture_0.hex", texture0);
+        $readmemh("assets/texture_1.hex", texture1);
+        $readmemh("assets/texture_2.hex", texture2);
+
     end
     wire [17:0] sample_q = q[29:12];
     wire [17:0] sample_u = uq < 0 ? 18'd0 : (uq > q ? sample_q : uq[29:12]);
@@ -47,38 +53,29 @@ module fragments (
         endcase
     end
     wire [17:0] normalized1 = norm1 << low_shift1;
-    reg [9:0] enables;
-    reg [9:0] xx[0:9];
-    reg [17:0] qq[0:9];
-    reg [2:0] ff[0:9];
+    reg [10:0] enables;
+    reg [9:0] xx[0:10];
+    reg [17:0] qq[0:10];
+    reg [2:0] ff[0:10];
     reg [4:0] right_shift2, right_shift3, right_shift4, right_shift5;
     reg [1:0] fine_shift6;
     reg [9:0] index2;
     reg [17:0] u0, v0, u1, v1, u2, v2, u3, v3, r3, z1, z2, z3;
     reg [35:0] pu4, pv4, pu5, pv5, pu6, pv6, pu7, pv7;
-    reg [11:0] address8;
-    reg pass4, pass5, pass6, pass7, pass8, pass9;
-    reg [15:0] color9;
+    reg [13:0] address8,address9;
+    reg pass4, pass5, pass6, pass7, pass8, pass9,pass10;
+    reg [15:0] color10;
     integer j;
-    assign write_valid = enables[9] && pass9;
-    assign write_x = xx[9];
-    always_comb begin
-        case (ff[9])
-            0: write_color = color9;
-            1: write_color = {color9[4:0], color9[10:5], color9[15:11]};
-            2: write_color = {color9[10:6], color9[4:0], color9[5], color9[15:11]};
-            3: write_color = {color9[15:11], 1'b0, color9[10:6], color9[4:0]};
-            4: write_color = {1'b0, color9[15:12], color9[10:5], color9[4:0]};
-            default: write_color = {color9[15:11], color9[10:5], 1'b0, color9[4:1]};
-        endcase
-    end
+    assign write_valid = enables[10] && pass10;
+    assign write_x = xx[10];
+    always_comb write_color=color10;
     always @(posedge clk) begin
         if (clear) begin
             depth_even[clear_x[9:1]] <= 0;
             depth_odd[clear_x[9:1]]  <= 0;
         end else if (write_valid) begin
-            if (xx[9][0]) depth_odd[xx[9][9:1]] <= qq[9];
-            else depth_even[xx[9][9:1]] <= qq[9];
+            if (xx[10][0]) depth_odd[xx[10][9:1]] <= qq[10];
+            else depth_even[xx[10][9:1]] <= qq[10];
         end
         if (valid) begin
             depth_even0 <= depth_even[x[9:1]];
@@ -86,10 +83,21 @@ module fragments (
             odd0 <= x[0];
         end
         r3 <= reciprocal[index2];
-        color9 <= texture[address8];
+        if(texture_write) case(texture_address[13:12])
+            0: texture0[texture_address[11:0]]<=texture_data;
+            1: texture1[texture_address[11:0]]<=texture_data;
+            2: texture2[texture_address[11:0]]<=texture_data;
+            default: begin end
+        endcase
+        address9<=address8;
+        case(address9[13:12])
+            0: color10<=texture0[address9[11:0]];
+            1: color10<=texture1[address9[11:0]];
+            default: color10<=texture2[address9[11:0]];
+        endcase
         if (reset) enables <= 0;
         else begin
-            enables <= {enables[8:0], valid && q > 0};
+            enables <= {enables[9:0], valid && q > 0};
             xx[0] <= x;
             qq[0] <= sample_q;
             ff[0] <= face;
@@ -130,10 +138,11 @@ module fragments (
             pu7 <= pu6 >> fine_shift6;
             pv7 <= pv6 >> fine_shift6;
             pass7 <= pass6;
-            address8 <= {(|pv7[35:6] ? 6'd63 : pv7[5:0]), (|pu7[35:6] ? 6'd63 : pu7[5:0])};
+            address8 <= {ff[7][1:0], (|pv7[35:6] ? 6'd63 : pv7[5:0]), (|pu7[35:6] ? 6'd63 : pu7[5:0])};
             pass8 <= pass7;
             pass9 <= pass8;
-            for (j = 1; j < 10; j = j + 1) begin
+            pass10<=pass9;
+            for (j = 1; j < 11; j = j + 1) begin
                 xx[j] <= xx[j-1];
                 qq[j] <= qq[j-1];
                 ff[j] <= ff[j-1];

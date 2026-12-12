@@ -22,3 +22,10 @@ for y in range(64):
         r, g, b = rgb
         texture.append(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3))
 emit('texture.hex', texture, 16)
+
+# Three persistent diagnostic textures, each exactly 4096 RGB565 texels.
+emit('textures.hex', texture + [((c&31)<<11)|(c&2016)|((c>>11)&31) for c in texture] + [c^0x7bef for c in texture],16)
+
+all_textures = [int(s,16) for s in Path('assets/textures.hex').read_text().split()]
+for slot in range(3):
+    emit(f'texture_{slot}.hex', all_textures[slot*4096:(slot+1)*4096],16)

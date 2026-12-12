@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Host-transformed cube: python3 tools/serial_demo.py --port /dev/ttyUSB1."""
+
+import argparse
+import math
+from pathlib import Path
+import struct
+import time
+from vibe3d import Client, DeviceError, Triangle, Vertex, image_texture
+
+FACES = (
+    (0, 2, 3, 1),
+    (4, 5, 7, 6),
+    (0, 4, 6, 2),
+    (1, 3, 7, 5),
+    (0, 1, 5, 4),
+    (2, 6, 7, 3),
+)
+
+
+def clip_polygon(points, distance):
+    result = []
+    previous = points[-1]
+    dp = distance(previous)
+    for point in points:
+        d = distance(point)
+        if (dp >= 0) != (d >= 0):
+            t = dp / (dp - d)
+            result.append(tuple(a + t * (b - a) for a, b in zip(previous, point)))
+        if d >= 0:
+            result.append(point)
+        previous, dp = point, d
+    return result
+
+
+def cube(seconds):
+    ax = seconds * 2 * math.pi / (512 / 59.94006)
+    ay = 3 * ax
+    sx, cx, sy, cy = math.sin(ax), math.cos(ax), math.sin(ay), math.cos(ay)
+    points = []
+    for i in range(8):
+        x, y, z = (1 if i >> k & 1 else -1 for k in range(3))
+        tx = x * cy + z * sy
+        tz = z * cy - x * sy
+        points.append((tx, y * cx - tz * sx, y * sx + tz * cx + 5))
+    triangles = []
+    for face, quad in enumerate(FACES):
+        polygon = [
+            (*points[i], *uv) for i, uv in zip(quad, ((0, 0), (1, 0), (1, 1), (0, 1)))
+        ]
+        polygon = clip_polygon(polygon, lambda p: p[2] - 0.1)
+        if len(polygon) < 3:
+            continue
+        # Screen-space clipping interpolates q, uq, vq rather than affine UV.
+        polygon = [
+            (360 + 337.5 * x / z, 240 - 400 * y / z, 1 / z, u / z, v / z)
+            for x, y, z, u, v in polygon
+        ]
+        a, b, c = polygon[:3]
+        if (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]) <= 0:
+            continue
+        for distance in (
+            lambda p: p[0],
+            lambda p: 720 - p[0],
+            lambda p: p[1],
+            lambda p: 480 - p[1],
+        ):
+            if polygon:
+                polygon = clip_polygon(polygon, distance)
+        for i in range(1, len(polygon) - 1):
+            triangles.append(
+                Triangle(
+                    tuple(
+                        Vertex(x, y, q, uq / q, vq / q)
+                        for x, y, q, uq, vq in (polygon[0], polygon[i], polygon[i + 1])
+                    ),
+                    face % 3,
+                )
+            )
+    return triangles
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port")
+    parser.add_argument(
+        "--baud", type=int, default=1000000, help="must match FPGA build"
+    )
+    parser.add_argument(
+        "--texture",
+        action="append",
+        default=[],
+        help="image for slots 0,1,2; repeat up to three times",
+    )
+    parser.add_argument(
+        "--fps",
+        type=float,
+        default=60,
+        help="maximum submission rate; serial transport may be slower",
+    )
+    parser.add_argument(
+        "--duration", type=float, default=0, help="seconds; zero runs until Ctrl-C"
+    )
+    args = parser.parse_args()
+    if len(args.texture) > 3 or args.fps <= 0:
+        parser.error("use up to three textures and positive --fps")
+    with Client(args.port, args.baud) as client:
+        print("Connected:", client.capabilities)
+        diagnostics = [
+            int(s, 16)
+            for s in (Path(__file__).resolve().parents[1] / "assets/textures.hex")
+            .read_text()
+            .split()
+        ]
+        for slot in range(3):
+            data = (
+                image_texture(args.texture[slot])
+                if slot < len(args.texture)
+                else struct.pack(
+                    "<4096H", *diagnostics[slot * 4096 : (slot + 1) * 4096]
+                )
+            )
+            client.upload_texture(slot, data)
+        start = time.monotonic()
+        last_report = start
+        frames = 0
+        try:
+            while not args.duration or time.monotonic() - start < args.duration:
+                frame_start = time.monotonic()
+                try:
+                    result = client.present(cube(frame_start - start))
+                except DeviceError as error:
+                    if error.status != 6:
+                        raise
+                    print("Scene rejected:", error)
+                    continue
+                frames += 1
+                if time.monotonic() - last_report >= 2:
+                    now = time.monotonic()
+                    print(
+                        f'{frames/(now-last_report):.1f} scene updates/s; {result["cycles"]}/2002 clocks; HDMI 59.94 Hz'
+                    )
+                    frames = 0
+                    last_report = now
+                time.sleep(max(0, 1 / args.fps - (time.monotonic() - frame_start)))
+        except KeyboardInterrupt:
+            pass
+        print("Final status:", client.status())
+
+
+if __name__ == "__main__":
+    main()

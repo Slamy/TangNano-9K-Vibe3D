@@ -7,19 +7,24 @@ module units;
     wire busy,done;
     wire signed [63:0] quotient,remainder;
     divider d(.*);
-    wire signed [63:0] quotient32,remainder32,quotient53,remainder53;
+    wire signed [63:0] quotient32,remainder32,quotient53,remainder53,quotient29,remainder29;
     divider #(.DIVISOR_WIDTH(32),.NUMERATOR_WIDTH(32)) d32(
         .clk(clk),.reset(reset),.start(start),.numerator(numerator),.denominator(denominator),
         .busy(),.done(),.quotient(quotient32),.remainder(remainder32));
     divider #(.DIVISOR_WIDTH(32),.NUMERATOR_WIDTH(53)) d53(
         .clk(clk),.reset(reset),.start(start),.numerator(numerator),.denominator(denominator),
         .busy(),.done(),.quotient(quotient53),.remainder(remainder53));
+    divider #(.DIVISOR_WIDTH(17),.NUMERATOR_WIDTH(29)) d29(
+        .clk(clk),.reset(reset),.start(start),.numerator(numerator),.denominator(denominator),
+        .busy(),.done(),.quotient(quotient29),.remainder(remainder29));
     task automatic check_div(input signed [63:0] n,v);
         begin
             @(negedge clk); numerator=n; denominator=v; start=1;
             @(negedge clk); start=0; numerator=64'h5a5a; denominator=7;
             wait(done); #1;
             if(quotient!==n/v || remainder!==n%v) $fatal(1,"divider %d / %d",n,v);
+            if(n>=-64'sh10000000 && n<=64'shfffffff && v>=-131071 && v<=131071)
+                if(quotient29!==n/v || remainder29!==n%v) $fatal(1,"29/17-bit divider %d / %d",n,v);
             if(n>=-64'sh80000000 && n<=64'sh7fffffff && v>=-64'sh80000000 && v<=64'sh7fffffff)
                 if(quotient32!==n/v || remainder32!==n%v) $fatal(1,"32-bit divider %d / %d",n,v);
             if(n>=-64'sh10000000000000 && n<=64'shfffffffffffff && v>=-64'sh80000000 && v<=64'sh7fffffff)
@@ -27,6 +32,9 @@ module units;
         end
     endtask
 
+    reg texture_write=0;
+    reg [13:0] texture_address=0;
+    reg [15:0] texture_data=0;
     reg clear=0, valid=0;
     reg [9:0] clear_x=0,x=0;
     reg [2:0] face=0;
@@ -87,6 +95,13 @@ module units;
     endtask
     initial begin
         repeat(4) @(negedge clk); reset=0;
+        check_div(176916481,122880); check_div(-176916481,122880);
+        check_div(-64'sh10000000,-131071); check_div(64'shfffffff,16);
+        for(n=0;n<128;n=n+1) begin
+            numerator=$signed($random)>>>3; denominator=($random & 131071);
+            if(denominator==0) denominator=1;
+            check_div(numerator,denominator);
+        end
         check_div(100,3); check_div(-100,3); check_div(100,-3); check_div(-100,-3);
         check_div(-64'sh8000000000000000,1); check_div(64'sh7fffffffffffffff,17);
         check_div(17,-64'sh8000000000000000);

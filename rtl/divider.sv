@@ -16,10 +16,11 @@ module divider #(
 );
     reg [NUMERATOR_WIDTH-1:0] dividend, quot_work;
     reg [DIVISOR_WIDTH-1:0] divisor, rem_work;
-    reg [6:0] count;
-    reg negative_q, negative_r;
+    localparam COUNT_WIDTH=$clog2(NUMERATOR_WIDTH);
+    reg [COUNT_WIDTH-1:0] count;
+    reg negative_q, negative_r,negative_d,quot_nonzero,rem_nonzero;
     reg [1:0] phase;
-    localparam NORMALIZE = 0, ITERATE = 1, FINISH = 2;
+    localparam NORMALIZE = 0, ITERATE = 1, FINISH = 2, SIGN_FINAL=3;
     wire [DIVISOR_WIDTH:0] trial = {rem_work, dividend[NUMERATOR_WIDTH-1]};
     // Since rem_work < divisor, the extra bit gives the subtraction borrow;
     // no separate comparator/carry chain is needed before the subtraction.
@@ -28,8 +29,8 @@ module divider #(
     wire [DIVISOR_WIDTH:0] reduced = subtract_ok ? difference : trial;
     wire [DIVISOR_WIDTH-1:0] next_rem = reduced[DIVISOR_WIDTH-1:0];
     wire [NUMERATOR_WIDTH-1:0] next_quot = {quot_work[NUMERATOR_WIDTH-2:0], subtract_ok};
-    wire [NUMERATOR_WIDTH-1:0] signed_quot = negative_q ? -quot_work : quot_work;
-    wire [DIVISOR_WIDTH-1:0] signed_rem = negative_r ? -rem_work : rem_work;
+    wire [NUMERATOR_WIDTH-1:0] signed_quot = quot_work + {{(NUMERATOR_WIDTH-1){1'b0}},negative_q};
+    wire [DIVISOR_WIDTH-1:0] signed_rem = rem_work + {{(DIVISOR_WIDTH-1){1'b0}},negative_r};
     always @(posedge clk) begin
         if (reset) begin
             busy <= 0;
@@ -42,15 +43,15 @@ module divider #(
             quot_work <= 0;
             count <= 0;
             negative_q <= 0;
-            negative_r <= 0;
+            negative_r <= 0; negative_d<=0; quot_nonzero<=0; rem_nonzero<=0;
             phase <= NORMALIZE;
         end else begin
             done <= 0;
             if (start && !busy) begin
-                dividend <= numerator[NUMERATOR_WIDTH-1:0];
-                divisor <= denominator[DIVISOR_WIDTH-1:0];
+                dividend <= numerator[NUMERATOR_WIDTH-1:0] ^ {NUMERATOR_WIDTH{numerator[63]}};
+                divisor <= denominator[DIVISOR_WIDTH-1:0] ^ {DIVISOR_WIDTH{denominator[63]}};
                 negative_q <= numerator[63] ^ denominator[63];
-                negative_r <= numerator[63];
+                negative_r <= numerator[63]; negative_d<=denominator[63];
                 rem_work <= 0;
                 quot_work <= 0;
                 count <= 0;
@@ -59,8 +60,8 @@ module divider #(
             end else if (busy) begin
                 case (phase)
                     NORMALIZE: begin
-                        if (negative_r) dividend <= -dividend;
-                        if (negative_q ^ negative_r) divisor <= -divisor;
+                        dividend<=dividend+{{(NUMERATOR_WIDTH-1){1'b0}},negative_r};
+                        divisor<=divisor+{{(DIVISOR_WIDTH-1){1'b0}},negative_d};
                         phase <= ITERATE;
                     end
                     ITERATE: begin
@@ -71,11 +72,17 @@ module divider #(
                         else count <= count + 1'b1;
                     end
                     FINISH: begin
-                        // Sign correction has its own cycle after the last bit.
+                        // Separate complementing from the final carry chain.
+                        quot_nonzero<=|quot_work; rem_nonzero<=|rem_work;
+                        if(negative_q) quot_work<=~quot_work;
+                        if(negative_r) rem_work<=~rem_work;
+                        phase<=SIGN_FINAL;
+                    end
+                    SIGN_FINAL: begin
                         quotient <= {
-                            {(64 - NUMERATOR_WIDTH) {negative_q && |quot_work}}, signed_quot
+                            {(64 - NUMERATOR_WIDTH) {negative_q && quot_nonzero}}, signed_quot
                         };
-                        remainder <= {{(64 - DIVISOR_WIDTH) {negative_r && |rem_work}}, signed_rem};
+                        remainder <= {{(64 - DIVISOR_WIDTH) {negative_r && rem_nonzero}}, signed_rem};
                         busy <= 0;
                         done <= 1;
                     end
