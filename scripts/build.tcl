@@ -10,7 +10,6 @@ set_option -timing_driven 1
 set_option -place_option 2
 set_option -route_option 2
 # tools/check_timing.py consumes the text report, not the default HTML report.
-set_option -gen_text_timing_rpt 1
 foreach source {edge_estimate frame_stream fragments renderer uart serial_link scene video_core tmds_encoder hdmi_tx top} {
     add_file -type verilog "rtl/${source}.sv"
 }

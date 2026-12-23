@@ -31,24 +31,17 @@ STATUS_NAMES = {1: 'unknown command', 2: 'invalid payload', 3: 'no usable staged
 
 
 def cobs_encode(data: bytes) -> bytes:
-    out = bytearray([0])
-    start, code = 0, 1
-    for value in data:
-        if value == 0:
-            out[start] = code
-            start = len(out)
-            out.append(0)
-            code = 1
-        else:
-            out.append(value)
-            code += 1
-            if code == 255:
-                out[start] = code
-                start = len(out)
-                out.append(0)
-                code = 1
-    out[start] = code
-    return bytes(out)
+    # Scan nonzero runs in C instead of visiting every UART byte in Python.
+    # Retain the trailing 0x01 after a full 254-byte run for wire compatibility.
+    data=bytes(data);out=bytearray();start=0
+    while True:
+        end=data.find(b'\0',start)
+        if end<0: end=len(data)
+        while end-start>=254:
+            out.append(255);out.extend(data[start:start+254]);start+=254
+        out.append(end-start+1);out.extend(data[start:end])
+        if end==len(data): return bytes(out)
+        start=end+1
 
 
 def cobs_decode(data: bytes) -> bytes:
@@ -469,10 +462,19 @@ class Client:
         self.close()
 
     def command(self, opcode: int, payload: bytes = b'') -> bytes:
-        sequence=self.sequence; self.sequence=(sequence+1)&65535
-        packet=b'\0'+encode_packet(opcode,sequence,payload)
-        profile=dict(tx_bytes=0,rx_bytes=0,retries=0,write_ms=0.,ack_wait_ms=0.)
+        profile=dict(tx_bytes=0,rx_bytes=0,retries=0,write_ms=0.,ack_wait_ms=0.,packet_ms=0.,command_cpu_ms=0.,read_calls=0)
         self._command_profile=profile
+        cpu_started=time.thread_time()
+        try:
+            return self._command(opcode,payload,profile)
+        finally:
+            profile['command_cpu_ms']=(time.thread_time()-cpu_started)*1000
+
+    def _command(self, opcode, payload, profile):
+        sequence=self.sequence; self.sequence=(sequence+1)&65535
+        packet_started=time.perf_counter()
+        packet=b'\0'+encode_packet(opcode,sequence,payload)
+        profile['packet_ms']=(time.perf_counter()-packet_started)*1000
         for attempt in range(self.retries):
             profile['retries']=attempt
             buffer=bytearray(); started=time.perf_counter()
@@ -481,6 +483,7 @@ class Client:
             waiting=time.perf_counter(); deadline=time.monotonic()+self.timeout
             retry_crc=False
             while time.monotonic()<deadline and not retry_crc:
+                profile['read_calls']+=1
                 chunk=self.serial.read(max(1,getattr(self.serial,'in_waiting',0)))
                 profile['rx_bytes']+=len(chunk)
                 for value in chunk:
@@ -519,8 +522,8 @@ class Client:
         from frame_codec import prepare_transfer,transfer_payload
         base,generation=self.stream_context()
         profile=dict(transport='stream',primitives=len(scene.records),pack_ms=scene.packing_ms,encode_ms=0.,
-                     tx_bytes=0,rx_bytes=0,retries=0,write_ms=0.,ack_wait_ms=0.)
-        started=time.perf_counter()
+                     tx_bytes=0,rx_bytes=0,retries=0,write_ms=0.,ack_wait_ms=0.,packet_ms=0.,command_cpu_ms=0.,read_calls=0)
+        started=time.perf_counter();cpu_started=time.thread_time()
         try:
             for recovery in range(2):
                 if transfer is None or transfer.base_generation!=generation or transfer.scene!=scene or transfer.keyframe!=(base is None):
@@ -547,6 +550,7 @@ class Client:
             raise
         finally:
             profile['submit_ms']=(time.perf_counter()-started)*1000
+            profile['submit_cpu_ms']=(time.thread_time()-cpu_started)*1000
             profile['wire_min_ms']=profile.get('tx_bytes',0)*10000/self.capabilities['baud']
             self.last_profile=profile
 
@@ -589,7 +593,7 @@ class Client:
             finally:
                 profile[name]=profile.get(name,0)+(time.perf_counter()-started)*1000
                 for k,v in getattr(self,'_command_profile',{}).items(): profile[k]=profile.get(k,0)+v
-        started=time.perf_counter()
+        started=time.perf_counter();cpu_started=time.thread_time()
         try:
             timed_command('begin_ms',BEGIN_SCENE,struct.pack('<H',scene.background))
             for i in range(0,len(scene.records),2):
@@ -599,6 +603,7 @@ class Client:
             result=timed_command('present_ms',PRESENT)
         finally:
             profile['submit_ms']=(time.perf_counter()-started)*1000
+            profile['submit_cpu_ms']=(time.thread_time()-cpu_started)*1000
             # Request wire time includes actual retransmissions when using
             # the serial client; CPU-only command adapters use the byte estimate.
             profile['wire_min_ms']=profile.get('tx_bytes',wire_bytes)*10_000/self.capabilities['baud']

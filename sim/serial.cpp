@@ -45,13 +45,23 @@ int main(int argc,char** argv) {
     uint64_t overlap_cycles=0, fetch_overlap=0, triple_overlap=0;
     uint64_t state_counts[32]={};
     bool profile_commands=argc>3 && std::string(argv[3])=="--profile";
+    bool profile_active=false,old_request_ready=false;
+    uint64_t request_tick=0,validation_tick=0,wait_tick=0,commit_tick=0,reply_tick=0;
     auto step=[&]() {
         bool render=!freeze_render && time%6>=3,pixel=(time+phase)%15>=7;
         dut.render_clk=render; dut.pixel_clk=pixel; dut.eval(); time++;
         if(!dut.reset_render && dut.generation!=observed_generation)
             require(dut.raster_y>=480,"scene switched during active video: "+std::to_string(observed_generation)+" -> "+std::to_string(dut.generation)+" y="+std::to_string(dut.video_y)+" x="+std::to_string(dut.video_x));
+        if(profile_active && dut.generation!=observed_generation) commit_tick=time;
         observed_generation=dut.generation;
         if(render && !old_render && !dut.reset_render) {
+            if(profile_active) {
+                if(dut.request_ready && !old_request_ready) request_tick=time;
+                if(!validation_tick && (dut.command_state & (1u<<17))) validation_tick=time;
+                if(!wait_tick && (dut.command_state & (1u<<19))) wait_tick=time;
+                if(!reply_tick && dut.reply_ready) reply_tick=time;
+            }
+            old_request_ready=dut.request_ready;
             if(dut.prep_during_draw) overlap_cycles++;
             if(dut.fetch_during_prepare) fetch_overlap++;
             if(dut.three_stage_overlap) triple_overlap++;
@@ -106,10 +116,13 @@ int main(int argc,char** argv) {
     std::ifstream commands(argc>2 ? argv[2] : "build/serial.commands"); require(bool(commands),"missing command fixtures");
     std::string line; unsigned command_number=0;
     while(std::getline(commands,line)) {
+        profile_active=false;
         std::istringstream input(line); int expected; std::string hex,capture;
         input>>expected>>hex>>capture;
         int expected_count=-1,expected_generation=-1,expected_flags=-1; double limit_ms=0;
         input>>expected_count>>expected_generation>>limit_ms>>expected_flags;
+        std::string profile_tag;
+        input>>profile_tag;
         received.clear();
         if(hex=="delay") { clocks(expected_count);continue; }
         if(hex=="reset") {
@@ -121,6 +134,8 @@ int main(int argc,char** argv) {
         std::vector<uint8_t> packet;
         for(size_t i=0;i<hex.size();i+=2) packet.push_back(std::stoul(hex.substr(i,2),nullptr,16));
         uint64_t command_start=time, before[32];
+        request_tick=validation_tick=wait_tick=commit_tick=reply_tick=0;
+        profile_active=profile_commands;
         std::copy(std::begin(state_counts),std::end(state_counts),before);
         send(0); // Client prefixes commands with a resynchronizing delimiter.
         for(auto byte:packet) send(byte);
@@ -159,11 +174,19 @@ int main(int argc,char** argv) {
         if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12 || request[1]==0x16)) {
             auto ms=[](uint64_t ticks) { return double(ticks)/(6.0*63000.0); };
             auto cycles_ms=[&](unsigned i) { return double(state_counts[i]-before[i])/63000.0; };
+            auto interval=[&](uint64_t begin,uint64_t end) { return begin && end>=begin ? ms(end-begin) : -1.; };
             std::cout<<"PROFILE op="<<unsigned(request[1])<<" bytes="<<(packet.size()+1)
                      <<" wire_ms="<<ms(sent_time-command_start)<<" total_ms="<<ms(time-command_start)
                      <<" setup_ms="<<cycles_ms(7)+cycles_ms(8)
                      <<" validation_ms="<<cycles_ms(17)+cycles_ms(18)+cycles_ms(25)+cycles_ms(26)
-                     <<" vblank_wait_ms="<<cycles_ms(19)<<std::endl;
+                     <<" vblank_wait_ms="<<cycles_ms(19)
+                     <<" request_ms="<<interval(command_start,request_tick)
+                     <<" range_ms="<<interval(request_tick,validation_tick)
+                     <<" admission_ms="<<interval(validation_tick,wait_tick)
+                     <<" present_wait_ms="<<interval(wait_tick,commit_tick)
+                     <<" ack_ms="<<interval(commit_tick,time)
+                     <<" ack_encode_tx_ms="<<interval(reply_tick,time)
+                     <<" tag="<<profile_tag<<std::endl;
         }
         if(capture!="-" && raw[6]==0) {
             unsigned previous_frames=frame_count,expected_generation=dut.generation;

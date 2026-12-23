@@ -54,6 +54,7 @@ slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
 	$(PYTHON) sim/test_stream.py > build/stream_host_test.log 2>&1
+	$(PYTHON) sim/test_pipeline_profile.py > build/pipeline_profile_test.log 2>&1
 	$(PYTHON) sim/test_host.py > build/host_test.log 2>&1
 serial: build/serial.commands build/serial-quick.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness | tee build/serial_test.log
@@ -99,3 +100,9 @@ build/dsp_serial_obj/Vserial_harness: Makefile build/render-config rtl/render_co
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) -Wno-fatal -DVIBE3D_DSP_MODEL --top-module serial_harness --Mdir build/dsp_serial_obj $(VIDEO) sim/serial_harness.sv build/gowin-dsp-model.v $(CURDIR)/sim/serial.cpp > build/dsp_serial_compile.log 2>&1
 dsp-serial: build/slug.commands build/dsp_serial_obj/Vserial_harness
 	build/dsp_serial_obj/Vserial_harness 0 build/slug.commands | tee build/dsp_serial_test.log
+
+.PHONY: profile-pipeline
+profile-pipeline: build/serial_obj/Vserial_harness
+	$(PYTHON) tools/profile_pipeline.py generate
+	build/serial_obj/Vserial_harness 1 build/profiling/orbit.commands --profile | tee build/profiling/orbit-rtl.log
+	$(PYTHON) tools/profile_pipeline.py summarize build/profiling/orbit-rtl.log --csv build/profiling/fpga.csv

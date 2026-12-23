@@ -1,0 +1,143 @@
+Connected: {'width': 640, 'height': 480, 'baud': 3000000, 'line_limit': 1800, 'line_clocks': 2000} transport: stream
+Pacing: VBlank ACK
+53.0 scene updates/s; 1521/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 7.39 (CPU 7.37, geometry 3.09, pack 3.04, patch 1.23, exposed wait 2.13); submit 16.68 (CPU 0.26); request wire 7.60; write 3.48; ACK wait 13.14; TX 2280 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1351/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.27 (CPU 4.26, geometry 1.97, pack 1.68, patch 0.61, exposed wait 0.03); submit 16.61 (CPU 0.21); request wire 7.13; write 3.25; ACK wait 13.30; TX 2140 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1359/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.59 (CPU 6.59, geometry 3.05, pack 2.60, patch 0.93, exposed wait 0.04); submit 16.59 (CPU 0.30); request wire 6.84; write 3.13; ACK wait 13.38; TX 2052 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1234/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.86 (CPU 4.86, geometry 2.29, pack 1.90, patch 0.66, exposed wait 0.03); submit 16.61 (CPU 0.23); request wire 6.86; write 3.09; ACK wait 13.46; TX 2058 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1184/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.15 (CPU 4.15, geometry 1.88, pack 1.66, patch 0.60, exposed wait 0.03); submit 16.61 (CPU 0.21); request wire 7.73; write 3.49; ACK wait 13.08; TX 2319 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1282/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.02 (CPU 4.01, geometry 1.84, pack 1.61, patch 0.57, exposed wait 0.03); submit 16.61 (CPU 0.20); request wire 6.74; write 3.03; ACK wait 13.53; TX 2022 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1371/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.24 (CPU 4.24, geometry 1.97, pack 1.69, patch 0.58, exposed wait 0.03); submit 16.62 (CPU 0.18); request wire 7.11; write 3.25; ACK wait 13.32; TX 2133 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1334/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.03 (CPU 4.03, geometry 1.86, pack 1.59, patch 0.57, exposed wait 0.03); submit 16.61 (CPU 0.20); request wire 7.04; write 3.15; ACK wait 13.42; TX 2111 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1547/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.12 (CPU 4.12, geometry 1.90, pack 1.62, patch 0.59, exposed wait 0.03); submit 16.61 (CPU 0.21); request wire 7.17; write 3.20; ACK wait 13.36; TX 2150 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1597/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.72 (CPU 4.72, geometry 2.13, pack 1.90, patch 0.67, exposed wait 0.03); submit 16.61 (CPU 0.21); request wire 8.41; write 3.83; ACK wait 12.73; TX 2523 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1558/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.05 (CPU 5.05, geometry 2.31, pack 2.03, patch 0.71, exposed wait 0.03); submit 16.62 (CPU 0.21); request wire 8.86; write 4.01; ACK wait 12.55; TX 2657 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1673/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.58 (CPU 5.57, geometry 2.46, pack 2.29, patch 0.82, exposed wait 0.04); submit 16.60 (CPU 0.25); request wire 9.12; write 4.16; ACK wait 12.38; TX 2737 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+54.5 scene updates/s; 1501/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.37 (CPU 5.37, geometry 2.42, pack 2.18, patch 0.75, exposed wait 0.03); submit 18.28 (CPU 0.22); request wire 9.24; write 4.24; ACK wait 13.98; TX 2771 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1647/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.62 (CPU 5.62, geometry 2.55, pack 2.27, patch 0.79, exposed wait 0.03); submit 16.61 (CPU 0.24); request wire 9.10; write 4.15; ACK wait 12.41; TX 2729 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1534/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.98 (CPU 4.98, geometry 2.34, pack 1.96, patch 0.68, exposed wait 0.03); submit 16.61 (CPU 0.22); request wire 7.87; write 3.60; ACK wait 12.96; TX 2360 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1535/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.42 (CPU 6.42, geometry 2.94, pack 2.55, patch 0.92, exposed wait 0.04); submit 16.60 (CPU 0.28); request wire 7.75; write 3.49; ACK wait 13.05; TX 2325 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1360/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 7.72 (CPU 7.72, geometry 3.57, pack 3.05, patch 1.09, exposed wait 0.05); submit 16.58 (CPU 0.31); request wire 6.86; write 3.11; ACK wait 13.40; TX 2059 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1344/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.82 (CPU 4.82, geometry 2.23, pack 1.90, patch 0.68, exposed wait 0.03); submit 16.60 (CPU 0.21); request wire 6.91; write 3.05; ACK wait 13.48; TX 2072 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1272/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.49 (CPU 4.49, geometry 2.10, pack 1.77, patch 0.62, exposed wait 0.03); submit 16.62 (CPU 0.22); request wire 7.24; write 3.30; ACK wait 13.26; TX 2171 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1253/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.15 (CPU 6.15, geometry 2.76, pack 2.48, patch 0.90, exposed wait 0.04); submit 16.60 (CPU 0.26); request wire 7.49; write 3.43; ACK wait 13.08; TX 2246 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1264/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.63 (CPU 4.63, geometry 2.14, pack 1.84, patch 0.64, exposed wait 0.03); submit 16.61 (CPU 0.21); request wire 7.19; write 3.25; ACK wait 13.30; TX 2158 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1372/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.15 (CPU 6.15, geometry 2.84, pack 2.44, patch 0.86, exposed wait 0.04); submit 16.60 (CPU 0.25); request wire 7.22; write 3.32; ACK wait 13.22; TX 2166 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1357/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.13 (CPU 4.13, geometry 1.93, pack 1.63, patch 0.56, exposed wait 0.03); submit 16.62 (CPU 0.19); request wire 6.60; write 2.98; ACK wait 13.57; TX 1980 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1550/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.66 (CPU 4.66, geometry 2.17, pack 1.84, patch 0.64, exposed wait 0.03); submit 16.61 (CPU 0.23); request wire 7.49; write 3.35; ACK wait 13.20; TX 2248 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1604/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.84 (CPU 5.83, geometry 2.59, pack 2.39, patch 0.85, exposed wait 0.03); submit 16.61 (CPU 0.23); request wire 8.40; write 3.86; ACK wait 12.70; TX 2520 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1554/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 10.39 (CPU 10.40, geometry 3.71, pack 4.52, patch 2.15, exposed wait 0.03); submit 16.62 (CPU 0.23); request wire 8.75; write 4.03; ACK wait 12.53; TX 2624 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+58.0 scene updates/s; 1643/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 9.33 (CPU 9.33, geometry 3.37, pack 4.05, patch 1.90, exposed wait 0.03); submit 17.19 (CPU 0.23); request wire 9.45; write 4.34; ACK wait 12.79; TX 2834 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+56.0 scene updates/s; 1506/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.68 (CPU 5.68, geometry 2.42, pack 2.38, patch 0.87, exposed wait 0.03); submit 17.81 (CPU 0.23); request wire 9.25; write 4.22; ACK wait 13.52; TX 2776 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1585/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.50 (CPU 5.50, geometry 2.40, pack 2.32, patch 0.78, exposed wait 0.03); submit 16.62 (CPU 0.24); request wire 8.79; write 4.02; ACK wait 12.53; TX 2636 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1567/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.21 (CPU 5.21, geometry 2.29, pack 2.19, patch 0.72, exposed wait 0.03); submit 16.62 (CPU 0.24); request wire 8.20; write 3.72; ACK wait 12.84; TX 2461 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1523/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.76 (CPU 4.76, geometry 2.03, pack 2.03, patch 0.70, exposed wait 0.03); submit 16.62 (CPU 0.23); request wire 7.63; write 3.43; ACK wait 13.13; TX 2290 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1342/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.32 (CPU 4.32, geometry 2.02, pack 1.70, patch 0.59, exposed wait 0.03); submit 16.62 (CPU 0.20); request wire 6.63; write 2.97; ACK wait 13.59; TX 1988 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1289/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.32 (CPU 4.32, geometry 2.04, pack 1.69, patch 0.58, exposed wait 0.02); submit 16.62 (CPU 0.20); request wire 7.14; write 3.30; ACK wait 13.26; TX 2142 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1270/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.77 (CPU 6.77, geometry 3.10, pack 2.70, patch 0.96, exposed wait 0.04); submit 16.59 (CPU 0.25); request wire 7.19; write 3.33; ACK wait 13.21; TX 2157 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1321/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 7.19 (CPU 7.19, geometry 3.31, pack 2.84, patch 1.03, exposed wait 0.04); submit 16.59 (CPU 0.28); request wire 7.45; write 3.38; ACK wait 13.15; TX 2234 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1356/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.07 (CPU 5.07, geometry 2.17, pack 2.18, patch 0.70, exposed wait 0.03); submit 16.61 (CPU 0.22); request wire 7.38; write 3.30; ACK wait 13.26; TX 2213 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1392/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.48 (CPU 6.48, geometry 2.68, pack 2.75, patch 1.03, exposed wait 0.03); submit 16.61 (CPU 0.23); request wire 6.94; write 3.16; ACK wait 13.39; TX 2083 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1354/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.50 (CPU 5.50, geometry 2.37, pack 2.25, patch 0.88, exposed wait 0.02); submit 16.62 (CPU 0.21); request wire 6.83; write 3.04; ACK wait 13.52; TX 2048 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1509/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 7.61 (CPU 7.61, geometry 3.49, pack 3.01, patch 1.09, exposed wait 0.05); submit 16.58 (CPU 0.34); request wire 7.71; write 3.49; ACK wait 13.02; TX 2312 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1609/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.86 (CPU 6.86, geometry 3.15, pack 2.73, patch 0.97, exposed wait 0.04); submit 16.60 (CPU 0.27); request wire 8.07; write 3.67; ACK wait 12.85; TX 2420 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1484/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 9.12 (CPU 9.12, geometry 3.30, pack 3.93, patch 1.87, exposed wait 0.03); submit 16.62 (CPU 0.23); request wire 8.92; write 4.09; ACK wait 12.47; TX 2675 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+54.5 scene updates/s; 1632/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 8.04 (CPU 8.03, geometry 3.25, pack 3.37, patch 1.40, exposed wait 0.03); submit 18.29 (CPU 0.26); request wire 9.47; write 4.36; ACK wait 13.86; TX 2840 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+59.5 scene updates/s; 1505/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.51 (CPU 6.51, geometry 2.65, pack 2.74, patch 1.12, exposed wait 0.03); submit 16.76 (CPU 0.21); request wire 8.94; write 4.07; ACK wait 12.63; TX 2681 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1584/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 10.43 (CPU 10.43, geometry 3.67, pack 4.55, patch 2.20, exposed wait 0.03); submit 16.62 (CPU 0.23); request wire 8.96; write 4.08; ACK wait 12.48; TX 2689 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1590/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 9.72 (CPU 9.72, geometry 3.48, pack 4.20, patch 2.02, exposed wait 0.03); submit 16.62 (CPU 0.22); request wire 8.26; write 3.77; ACK wait 12.79; TX 2477 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1482/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 8.88 (CPU 8.88, geometry 3.16, pack 3.86, patch 1.85, exposed wait 0.03); submit 16.62 (CPU 0.21); request wire 7.29; write 3.35; ACK wait 13.22; TX 2186 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+Timing averages (ms): prepare 6.85 (CPU 6.81, geometry 2.83, pack 2.77, patch 1.23, exposed wait 0.03); submit 16.59 (CPU 0.23); request wire 6.70; write 2.94; ACK wait 13.60; TX 2009 B; RX 17 B; retries 0.00; pacing 0.00 (overshoot 0.00); transport stream
+Final status: {'generation': 21648, 'flags': 1, 'staged_triangles': 36, 'predicted_max': 1407, 'busiest_line': 217, 'measured_max': 1796, 'deadline_error': False, 'protocol_errors': 672}
+Protocol errors during run: 0

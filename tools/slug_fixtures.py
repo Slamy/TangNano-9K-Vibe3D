@@ -3,12 +3,19 @@
 from pathlib import Path
 import struct
 import numpy as np
-from slug_demo import Slug, BACKGROUND
+from slug_demo import Slug, BACKGROUND, DEFAULT_SCALE
 from vibe3d import *
 
 
+def subframe_budget_times():
+    """Dense expensive-angle samples across differing animation phases."""
+    for orbit in range(0,41,5):
+        for i in range(240):
+            yield orbit*30+19.5+i/120+.0037
+
+
 def budget_bound(records):
-    """Upper bound for the host-prepared edge estimates, including bin misses.
+    """Conservative sampled workload estimate, including bin misses.
 
     This is only an offline profiling aid; the FPGA's cycle-exact validator
     remains authoritative. Preparation and fragment issue run concurrently;
@@ -79,12 +86,14 @@ def main():
         commands.append(f'{status} {encode_packet(op,sequence,payload).hex()} {capture}'); sequence+=1
     command(GET_FEATURES)
     for payload in atlas_packets(indices,palette): command(WRITE_TEXTURE,payload)
-    poses=sorted(((budget_bound(pack_triangles(slug.triangles(i/20))),i/20) for i in range(720)),reverse=True)
+    times=[i/20 for i in range(720)]+list(subframe_budget_times())
+    poses=sorted(((budget_bound(pack_triangles(slug.triangles(seconds))),seconds) for seconds in times),reverse=True)
     worst=poses[0]
-    print(f'Conservative bound over 36 seconds / 720 poses: {worst[0]} clocks at {worst[1]:.2f}s')
-    selected=(0,worst[1],1.068,4.2,4.34)
-    selected=[(seconds,.65) for seconds in selected]
+    print(f'Sampled estimate over {len(times)} poses / multiple animation phases: {worst[0]} clocks at {worst[1]:.6f}s')
+    selected=(0,worst[1],1.068,4.2,4.34,20.1287)
+    selected=[(seconds,DEFAULT_SCALE) for seconds in selected]
     selected += [(seconds,.30) for seconds in (0,worst[1],4.2,4.34)]
+
     for i,(seconds,scale) in enumerate(selected):
         records=pack_triangles(slug.triangles(seconds,scale=scale))
         command(BEGIN_SCENE,struct.pack('<H',BACKGROUND))

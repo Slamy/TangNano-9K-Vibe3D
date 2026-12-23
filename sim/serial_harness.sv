@@ -9,7 +9,8 @@ module serial_harness (
     output wire [15:0] generation,predicted_max,actual_cycles,
     output wire [8:0] rendered_y,
     output wire render_done, prep_during_draw, fetch_during_prepare, three_stage_overlap,
-    output wire [31:0] command_state
+    output wire [31:0] command_state,
+    output wire request_ready,reply_ready
 );
 `ifdef VIBE3D_DSP_MODEL
     GSR GSR(.GSRI(1'b1));
@@ -28,4 +29,7 @@ module serial_harness (
     assign fetch_during_prepare=core.draw.fetch_state==2 && (|core.draw.state[18:3]);
     assign three_stage_overlap=fetch_during_prepare && core.draw.span_active;
     assign command_state=core.commands.state;
+    // Simulation-only timing taps; the synthesized FPGA interface is unchanged.
+    assign request_ready=core.commands.link.request_valid;
+    assign reply_ready=core.commands.reply_start;
 endmodule

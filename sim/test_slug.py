@@ -7,8 +7,8 @@ import unittest
 import numpy as np
 from PIL import Image
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from slug_demo import Slug,blink
-from slug_fixtures import budget_bound
+from slug_demo import Slug,blink,DEFAULT_SCALE
+from slug_fixtures import budget_bound,subframe_budget_times
 from vibe3d import RENDER_WIDTH, pack_triangles
 
 class SlugTests(unittest.TestCase):
@@ -89,7 +89,9 @@ class SlugTests(unittest.TestCase):
         from vibe3d import prepare_records, prepare_scene
         # A non-grid pose missed by the original 50 ms animation sweep.
         for seconds in (24.28820161262068,3486.6427095338463):
-            triangles=self.slug.triangles(seconds)
+            # Keep the original quantized sliver that triggered the bug,
+            # independent of later changes to the demo's default size.
+            triangles=self.slug.triangles(seconds,scale=.65)
             records=pack_triangles(triangles)
             if RENDER_WIDTH==640:
                 self.assertTrue(any(t.gouraud and (r[0]&3)==0 for t,r in zip(triangles,records)))
@@ -97,6 +99,7 @@ class SlugTests(unittest.TestCase):
             self.assertEqual(len(prepare_records(records)),len(triangles))
             for dt in np.linspace(-.02,.02,41):
                 prepare_scene(self.slug.triangles(seconds+float(dt)))
+                prepare_scene(self.slug.triangles(seconds+float(dt),scale=.65))
 
     def test_floor_repeats_without_more_geometry(self):
         from atlas import GRASS_RECT
@@ -209,10 +212,22 @@ class SlugTests(unittest.TestCase):
             supported=self.slug.triangles(i/20,scale=.30)
             supported_peak=max(supported_peak,budget_bound(pack_triangles(supported)))
         self.assertLess(peak,1800)
+        self.assertLess(peak,1750)
         self.assertLess(supported_peak,1800)
         self.assertEqual(blink(0),1)
         self.assertEqual(blink(4.2),.125)
         self.assertEqual(blink(5),1)
         print(f'PASS {RENDER_WIDTH}-wide supported profile {supported_peak}/1800; default-scale profile {peak}/1800 across 720 poses')
+
+    def test_subframe_budget_margin_across_animation_phases(self):
+        # Camera, breathing and joint animation have different periods. Sample
+        # between the old 20 Hz grid points and revisit the expensive camera
+        # angle with different deformation phases over twenty minutes.
+        peak=(0,0.)
+        for seconds in subframe_budget_times():
+            cost=budget_bound(pack_triangles(self.slug.triangles(seconds)))
+            peak=max(peak,(cost,seconds))
+        self.assertLess(peak[0],1750,f'default scale {DEFAULT_SCALE} needs more budget margin at {peak[1]:.6f}s')
+        print(f'PASS scale {DEFAULT_SCALE} subframe/multiple-phase estimate: {peak[0]} clocks at {peak[1]:.6f}s')
 
 if __name__=='__main__': unittest.main()

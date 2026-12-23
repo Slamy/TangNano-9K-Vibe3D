@@ -12,13 +12,24 @@ def patch_words(target, base):
     b=struct.unpack('<%dI'%(len(base)//4),base)
     out=bytearray(); run=0
     for i in range(0,len(a),2):
-        ds=(a[i]^b[i],a[i+1]^b[i+1])
-        masks=[sum(bool((d>>(8*j))&255)<<j for j in range(4)) for d in ds]
-        if masks[0] or masks[1]:
+        x,y=a[i]^b[i],a[i+1]^b[i+1]
+        # This is the hot loop. Explicit lanes avoid generators and tiny
+        # lists for every pair, while preserving the original wire encoding.
+        mask=(bool(x&0xff) | (bool(x&0xff00)<<1) |
+              (bool(x&0xff0000)<<2) | (bool(x&0xff000000)<<3) |
+              (bool(y&0xff)<<4) | (bool(y&0xff00)<<5) |
+              (bool(y&0xff0000)<<6) | (bool(y&0xff000000)<<7))
+        if mask:
             if run: out.extend((0,run)); run=0
-            out.append(masks[0]|(masks[1]<<4))
-            for d,mask in zip(ds,masks):
-                out.extend((d>>(8*j))&255 for j in range(4) if mask&(1<<j))
+            out.append(mask)
+            if mask&1: out.append(x&255)
+            if mask&2: out.append((x>>8)&255)
+            if mask&4: out.append((x>>16)&255)
+            if mask&8: out.append(x>>24)
+            if mask&16: out.append(y&255)
+            if mask&32: out.append((y>>8)&255)
+            if mask&64: out.append((y>>16)&255)
+            if mask&128: out.append(y>>24)
         else:
             run+=1
             if run==8: out.extend((0,run)); run=0

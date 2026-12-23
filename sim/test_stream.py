@@ -2,17 +2,22 @@
 """Lossless frame protocol, recovery, and process preparation regression tests."""
 from pathlib import Path
 import concurrent.futures
+import contextlib
+import csv
 import dataclasses
+import io
 import multiprocessing
 import random
 import struct
 import sys
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from frame_codec import *
 from vibe3d import *
 from slug_demo import Slug, prepare_frame, _init_prepare_worker, _prepare_process_frame
+from slug_demo import PreparedFrame, main as slug_main
 
 class StreamTests(unittest.TestCase):
     @classmethod
@@ -31,6 +36,21 @@ class StreamTests(unittest.TestCase):
                     with self.assertRaises(ValueError): unpatch_words(patch[:-1],0,base)
             for bad in (b'\0\0',b'\0\x09',b'\0\xff'):
                 with self.assertRaises(ValueError): unpatch_words(bad,0,bytes(size))
+
+    def test_patch_all_lane_masks_wire_compatibility(self):
+        for mask in range(256):
+            target=bytes(17+i if mask&(1<<i) else 0 for i in range(8))
+            expected=bytes([mask])+bytes(v for v in target if v) if mask else b'\0\1'
+            self.assertEqual(patch_words(target,bytes(8)),expected)
+        self.assertEqual(patch_words(bytes(480),bytes(480)),b'\0\10'*7+b'\0\4')
+
+    def test_cobs_wire_compatibility_at_full_blocks(self):
+        for n in (0,1,253,254,255,508,509,8192):
+            blocks,tail=divmod(n,254)
+            self.assertEqual(cobs_encode(b'\x11'*n),(b'\xff'+b'\x11'*254)*blocks+bytes([tail+1])+b'\x11'*tail)
+            self.assertEqual(cobs_encode(bytes(n)),b'\1'*(n+1))
+        self.assertEqual(cobs_encode(b'\x11'*254+b'\0'),b'\xff'+b'\x11'*254+b'\1\1')
+        self.assertEqual(cobs_encode(b'\x11\0\x22'),b'\2\x11\2\x22')
 
     def test_lossless_orbit_and_reordered_sources(self):
         base=None
@@ -115,5 +135,50 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(remote.scene.records,local.scene.records)
         self.assertEqual(remote.transfer.body,local.transfer.body)
         self.assertGreater(remote.cpu_ms,0)
+
+    def test_ack_pacing_and_csv_in_demo_loop(self):
+        class Clock:
+            now=0.
+            def __init__(self): self.sleeps=[]
+            def read(self): return self.now
+            def sleep(self,delay): self.sleeps.append(delay);self.now+=delay+.0001
+        def run(fps,pacing):
+            clock=Clock();scene=prepare_scene([])
+            class Device:
+                capabilities={'baud':BAUD};transport_name='stream'
+                def __init__(self,*args,**kwargs): self.generation=0
+                def __enter__(self): return self
+                def __exit__(self,*args): pass
+                def get_features(self): return 255
+                def upload_atlas(self,*args): pass
+                def status(self): return {'protocol_errors':0}
+                def stream_context(self): return None,self.generation
+                def present_prepared(self,*args):
+                    started=clock.now
+                    clock.now=(int(clock.now*60)+1)/60+.0007
+                    self.generation+=1
+                    self.last_profile=dict(transport='stream',submit_ms=(clock.now-started)*1000,
+                                           submit_cpu_ms=.1,tx_bytes=100,rx_bytes=17,retries=0)
+                    return dict(generation=self.generation,cycles=1000)
+            def prepare(*args):
+                clock.now+=.002
+                return PreparedFrame(scene,2.,args[1],cpu_ms=2.,geometry_ms=2.)
+            with tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/'timings.csv'
+                with patch('slug_demo.Client',Device),patch('slug_demo.prepare_frame',side_effect=prepare), \
+                     patch('slug_demo.ProcessPoolExecutor'),patch('slug_demo.time.monotonic',clock.read), \
+                     patch('slug_demo.time.perf_counter',clock.read),patch('slug_demo.time.sleep',clock.sleep), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    slug_main(['--port','test','--duration','.08','--fps',str(fps),'--pacing',pacing,
+                               '--no-prefetch','--profile-csv',str(path)])
+                with path.open() as f: rows=list(csv.DictReader(f))
+            return clock.sleeps,rows
+        sleeps,rows=run(60,'auto')
+        self.assertEqual(sleeps,[]);self.assertEqual(len(rows),5)
+        self.assertTrue(all(float(r['pacing_ms'])==0 and float(r['prepare_cpu_ms'])==2 for r in rows))
+        sleeps,rows=run(60,'host')
+        self.assertEqual(len(sleeps),len(rows));self.assertTrue(all(float(r['pacing_overshoot_ms'])>.09 for r in rows))
+        sleeps,rows=run(30,'auto')
+        self.assertEqual(len(rows),3);self.assertTrue(all(delay>0 for delay in sleeps))
 
 if __name__=='__main__': unittest.main()

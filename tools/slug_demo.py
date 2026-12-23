@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Animated PS1Slug showcase over UART, or an offline --preview image."""
 import argparse
+import csv
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 import multiprocessing
 from dataclasses import dataclass
 import json
@@ -15,6 +17,7 @@ from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
+DEFAULT_SCALE=.60
 
 
 def rotation(axis,angle):
@@ -80,7 +83,7 @@ class Slug:
         transformed=np.einsum('jab,vb->vja',matrices,points)
         return np.einsum('vj,vja->va',weights,transformed)[:,:3]
 
-    def triangles(self,seconds,lod=44,scale=.65):
+    def triangles(self,seconds,lod=44,scale=DEFAULT_SCALE):
         # Natural model coordinates: +X is the head, +Z is up. Correct for
         # the 2.5:1 aspect of each render sample in 640x480 output.
         azimuth=self.azimuth+seconds*2*math.pi/30; elevation=self.elevation
@@ -211,7 +214,7 @@ class Slug:
     def atlas(self):
         return (self.assets/'atlas.bin').read_bytes(),(self.assets/'palette.bin').read_bytes()
 
-    def preview(self,path,seconds=0,lod=44,scale=.65):
+    def preview(self,path,seconds=0,lod=44,scale=DEFAULT_SCALE):
         import serial_fixtures as reference
         from vibe3d import pack_triangles
         reference.ATLAS=decode_atlas(*self.atlas())
@@ -229,16 +232,23 @@ class PreparedFrame:
     seconds: float
     transfer: object = None
     cpu_ms: float = 0.
+    geometry_ms: float = 0.
+    patch_ms: float = 0.
 
 
 def prepare_frame(slug, seconds, lod, scale, base=None, generation=None):
     started=time.perf_counter(); cpu=time.process_time()
-    scene=prepare_scene(slug.triangles(seconds,lod,scale),BACKGROUND)
-    transfer=None
+    triangles=slug.triangles(seconds,lod,scale)
+    geometry_ms=(time.perf_counter()-started)*1000
+    scene=prepare_scene(triangles,BACKGROUND)
+    transfer=None; patch_ms=0.
     if generation is not None:
         from frame_codec import prepare_transfer
+        patch_started=time.perf_counter()
         transfer=prepare_transfer(scene,base,generation)
-    return PreparedFrame(scene,(time.perf_counter()-started)*1000,seconds,transfer,(time.process_time()-cpu)*1000)
+        patch_ms=(time.perf_counter()-patch_started)*1000
+    return PreparedFrame(scene,(time.perf_counter()-started)*1000,seconds,transfer,
+                         (time.process_time()-cpu)*1000,geometry_ms,patch_ms)
 
 
 def _init_prepare_worker(slug):
@@ -253,15 +263,29 @@ def _prepare_process_frame(seconds,lod,scale,base,generation):
 def print_profile(samples):
     def average(key): return sum(p.get(key,0) for p in samples)/len(samples)
     print('Timing averages (ms): '
-          f'prepare {average("prepare_ms"):.2f} (CPU {average("prepare_cpu_ms"):.2f}, pack {average("pack_ms"):.2f}, '
+          f'prepare {average("prepare_ms"):.2f} (CPU {average("prepare_cpu_ms"):.2f}, '
+          f'geometry {average("geometry_ms"):.2f}, pack {average("pack_ms"):.2f}, patch {average("patch_ms"):.2f}, '
           f'exposed wait {average("prepare_wait_ms"):.2f}); '
-          f'submit {average("submit_ms"):.2f}; request wire {average("wire_min_ms"):.2f}; '
+          f'submit {average("submit_ms"):.2f} (CPU {average("submit_cpu_ms"):.2f}); request wire {average("wire_min_ms"):.2f}; '
           f'write {average("write_ms"):.2f}; ACK wait {average("ack_wait_ms"):.2f}; '
           f'TX {average("tx_bytes"):.0f} B; RX {average("rx_bytes"):.0f} B; retries {average("retries"):.2f}; '
+          f'pacing {average("pacing_ms"):.2f} (overshoot {average("pacing_overshoot_ms"):.2f}); '
           f'transport {samples[-1].get("transport","legacy")}')
     if samples[-1].get('transport')=='legacy':
         print(f'Legacy commands (ms): BEGIN {average("begin_ms"):.2f}; DRAW {average("draw_ms"):.2f}; '
               f'BINS {average("bins_ms"):.2f}; PRESENT {average("present_ms"):.2f}')
+
+def uses_ack_pacing(fps,stream,pacing):
+    # A successful streamed ACK follows a VBlank commit. It already limits
+    # updates to HDMI refresh; adding a second 60 Hz timer can miss a VBlank.
+    return pacing=='auto' and stream and fps>=60
+
+
+PROFILE_COLUMNS=('seconds','scene_seconds','generation','cycles','lod','transport','primitives',
+                 'prepare_ms','prepare_cpu_ms','geometry_ms','pack_ms','patch_ms','prepare_wait_ms',
+                 'submit_ms','submit_cpu_ms','packet_ms','command_cpu_ms','read_calls',
+                 'write_ms','ack_wait_ms','wire_min_ms','tx_bytes','rx_bytes','retries',
+                 'pacing_requested_ms','pacing_ms','pacing_overshoot_ms','loop_ms','loop_cpu_ms')
 
 
 
@@ -272,7 +296,7 @@ def main(argv=None):
     parser.add_argument('--lod',type=int,choices=(12,16,20,24,32,44),default=44,help='body triangle count; default preserves the original mesh')
     parser.add_argument('--appendage-lod',type=int,choices=(20,32,44),default=20,help='20: ribbons/folded pupils; 32: four-sided stalks/pupils; 44: source meshes')
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
-    parser.add_argument('--scale',type=float,default=.65,help='scene size; default .65 preserves the full-size orbit'); parser.add_argument('--preview',type=Path)
+    parser.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='scene size; default .60 leaves scanline headroom'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
     parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions across each floor axis; 0 disables wrapping (default 4)')
     parser.add_argument('--shading',choices=('flat','gouraud'),default='gouraud',help='body shading; default smooth vertex lighting')
@@ -282,9 +306,13 @@ def main(argv=None):
     parser.add_argument('--diffuse',type=float,default=.75,help='directional light strength (default .75)')
     parser.add_argument('--transport',choices=('auto','stream','legacy'),default='auto',help='frame transfer protocol (default auto)')
     parser.add_argument('--profile',action='store_true',help='report CPU, command and presentation timings')
+    parser.add_argument('--profile-csv',type=Path,help='write per-frame timings and animation time to CSV (enables --profile)')
+    parser.add_argument('--pacing',choices=('auto','host'),default='auto',help='auto: streamed ACKs pace 60 FPS; host: use the previous host timer for comparison')
     parser.add_argument('--no-prefetch',action='store_true',help='prepare each frame synchronously for comparison')
     args=parser.parse_args(argv)
-    if args.fps<=0 or not 0<args.scale<=1.5 or args.duration<0: parser.error('require positive fps, scale in (0,1.5], duration >=0')
+    if not math.isfinite(args.fps) or args.fps<=0 or not 0<args.scale<=1.5 or not math.isfinite(args.duration) or args.duration<0:
+        parser.error('require finite positive fps, scale in (0,1.5], finite duration >=0')
+    if args.profile_csv: args.profile=True
     try:
         slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat)
     except ValueError as error:
@@ -292,7 +320,14 @@ def main(argv=None):
     slug.appendage_lod=args.appendage_lod
     if args.preview:
         slug.preview(args.preview,args.time,args.lod,args.scale); print(f'Wrote {args.preview}'); return
-    with Client(args.port,args.baud,transport=args.transport) as client:
+    with ExitStack() as stack:
+        client=stack.enter_context(Client(args.port,args.baud,transport=args.transport))
+        profile_csv=None
+        if args.profile_csv:
+            args.profile_csv.parent.mkdir(parents=True,exist_ok=True)
+            csv_file=stack.enter_context(args.profile_csv.open('w',newline=''))
+            profile_csv=csv.DictWriter(csv_file,fieldnames=PROFILE_COLUMNS,extrasaction='ignore')
+            profile_csv.writeheader()
         if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS):
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
         if slug.lighting and slug.shading=='gouraud' and not client.get_features()&FEATURE_GOURAUD:
@@ -303,6 +338,8 @@ def main(argv=None):
         client.upload_atlas(*slug.atlas())
         initial_status=client.status(); initial_errors=initial_status['protocol_errors']
         stream=client.transport_name=='stream'
+        ack_paced=uses_ack_pacing(args.fps,stream,args.pacing)
+        if args.profile: print('Pacing:', 'VBlank ACK' if ack_paced else 'host timer')
         start=last=time.monotonic(); frames=0; lod=args.lod; scale=args.scale
         samples=[]; period=1/args.fps; pending=None
         # Spawn avoids inheriting a serial handle and isolates Python packing
@@ -311,7 +348,7 @@ def main(argv=None):
                                  initializer=_init_prepare_worker,initargs=(slug,)) as worker:
             try:
                 while not args.duration or time.monotonic()-start<args.duration:
-                    tick=time.monotonic(); prep_started=time.perf_counter()
+                    tick=time.monotonic(); loop_cpu=time.thread_time(); prep_started=time.perf_counter()
                     base,generation=client.stream_context() if stream else (None,None)
                     expected_generation=(generation+1)&65535 if stream else None
                     if args.no_prefetch:
@@ -328,7 +365,8 @@ def main(argv=None):
                         if error.status!=6: raise
                         if not args.adaptive:
                             raise RuntimeError(f'{error}. Body detail was kept at {lod} triangles. '
-                                               'Program the updated bitstream; --adaptive permits lower detail.') from error
+                                               f'Try --scale {scale*.95:.3f} for more headroom; '
+                                               '--adaptive permits lower detail.') from error
                         if pending is not None: pending.cancel(); pending=None
                         lower=[n for n in (32,24,20,16,12) if n<lod]
                         if lower: lod=lower[0]
@@ -338,17 +376,29 @@ def main(argv=None):
                         continue
                     if stream and result['generation']!=expected_generation and pending is not None:
                         pending.cancel(); pending=None
+                    delay=0. if ack_paced else max(0,period-(time.monotonic()-tick))
+                    pacing_started=time.perf_counter()
+                    if not ack_paced: time.sleep(delay)
+                    pacing_ms=(time.perf_counter()-pacing_started)*1000 if not ack_paced else 0.
                     if args.profile:
-                        samples.append(dict(client.last_profile,prepare_ms=frame.prepare_ms,prepare_wait_ms=prepare_wait_ms,prepare_cpu_ms=frame.cpu_ms))
+                        sample=dict(client.last_profile,seconds=tick-start,scene_seconds=frame.seconds,
+                                    generation=result['generation'],cycles=result['cycles'],lod=lod,
+                                    prepare_ms=frame.prepare_ms,prepare_wait_ms=prepare_wait_ms,prepare_cpu_ms=frame.cpu_ms,
+                                    geometry_ms=frame.geometry_ms,patch_ms=frame.patch_ms,
+                                    pacing_requested_ms=delay*1000,pacing_ms=pacing_ms,
+                                    pacing_overshoot_ms=max(0,pacing_ms-delay*1000),
+                                    loop_ms=(time.monotonic()-tick)*1000,loop_cpu_ms=(time.thread_time()-loop_cpu)*1000)
+                        samples.append(sample)
+                        if profile_csv: profile_csv.writerow(sample)
                     frames+=1
                     if time.monotonic()-last>=2:
                         now=time.monotonic(); print(f'{frames/(now-last):.1f} scene updates/s; {result["cycles"]}/2000 clocks; body LOD {lod}; HDMI 60 Hz')
                         if samples:
                             print_profile(samples); samples.clear()
+                            if profile_csv: csv_file.flush()
                             current=client.status()
                             print('Protocol errors since start:',(current['protocol_errors']-initial_errors)&65535)
                         frames=0; last=now
-                    time.sleep(max(0,period-(time.monotonic()-tick)))
             except KeyboardInterrupt: pass
         if samples: print_profile(samples)
         final=client.status(); print('Final status:',final)

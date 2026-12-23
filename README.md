@@ -70,7 +70,7 @@ python3 tools/slug_demo.py --port /dev/ttyUSB1 --duration 20
 make slug                 # asset/animation checks and UART-to-video comparisons
 ```
 
-The native preview renders all 640×480 pixels. `make slug` profiles 720 poses over 36 seconds and compares selected frames against an independent software rasterizer. The live demo defaults to scale `.65`. With solid stalk/pupil materials and geometric pupil outlines, the 640-wide full-detail orbit has a conservative bound of **1,795 clocks**, below the 1,800-clock limit (previously 2,337). A smaller scale remains available for extra headroom. Tests verify the supported profile and exercise rejection of oversized scenes. Admission checking remains active for unsampled poses and other scenes. `make test` includes the offline slug checks. Asset provenance and source hashes are in [assets/slug/SOURCE.md](assets/slug/SOURCE.md). To regenerate the converted assets without modifying the original game:
+The native preview renders all 640×480 pixels. The live demo defaults to scale **`.60`**, retaining all **44 body triangles** and Gouraud lighting. The former `.65` default left too little scanline headroom: the original 720-pose sweep missed intervening poses that could exceed the 1,800-clock admission limit. `make slug` now checks 2,880 sampled poses: a complete orbit sweep plus 120 Hz off-grid samples of the expensive view across differing animation phases over twenty minutes. At `.60`, the largest sampled estimate is **1,736 clocks**; the selected worst pose admits at **1,728 clocks** in RTL and matches the independent pixel reference. These finite samples do not prove every possible pose; the FPGA's admission check remains authoritative and rejects oversized scenes. `--scale` permits further size adjustment. Tests retain the original quantized Gouraud regression poses at their original scale, and `make test` includes the expanded offline slug checks. Asset provenance and source hashes are in [assets/slug/SOURCE.md](assets/slug/SOURCE.md). To regenerate the converted assets without modifying the original game:
 
 
 ```sh
@@ -78,6 +78,8 @@ make slug-assets PS1SLUG_SOURCE=/home/andre/GIT/PS1Slug
 ```
 
 The demo prepares the next scene on a worker while the current scene is being submitted. To measure the effect on your machine, run `python3 tools/slug_demo.py --port /dev/ttyUSB1 --profile`; add `--no-prefetch` for a synchronous comparison. The timing report separates preparation, serial submission and write/ACK waiting. With streaming there is one acknowledgement per frame; legacy mode also reports BEGIN, DRAW and PRESENT round trips. ACK waiting includes FPGA validation, vertical blank and USB latency. Wire time uses the actual transmitted byte count.
+
+Streaming at the default 60 FPS now uses VBlank ACKs for pacing. `--pacing host` selects the previous host timer for comparison; lower requested rates keep host pacing. Add `--profile-csv build/slug-profile.csv` for per-frame geometry/packing/patch timings, submission CPU time and sleep/overshoot measurements. `make profile-pipeline` separates UART, admission and VBlank in RTL simulation. The [profiling results and commands](docs/slug-performance.md) explain the late-orbit timing margin and the byte-compatible Python encoder improvements. These host changes work with the existing streamed-frame bitstream.
 
 ## Python API
 
