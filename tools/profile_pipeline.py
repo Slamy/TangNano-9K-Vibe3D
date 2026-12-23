@@ -11,12 +11,12 @@ import statistics
 from frame_codec import prepare_transfer, transfer_payload
 from slug_demo import Slug, prepare_frame, DEFAULT_SCALE
 from vibe3d import FRAME_STREAM, GET_FEATURES, WRITE_TEXTURE, atlas_packets, encode_packet
-from vibe3d import palette_payload
+from vibe3d import palette_payload,Fog
 from eye_lighting import EyePaletteUpdates
 
 
-def generate(path, times, frames, fps,scale=DEFAULT_SCALE,eye_lighting=True,eye_hz=30.):
-    slug=Slug(eye_lighting=eye_lighting);lines=[];sequence=0;generation=0;base=None
+def generate(path, times, frames, fps,scale=DEFAULT_SCALE,eye_lighting=True,eye_hz=30.,floor_scale=1.,fog=None):
+    slug=Slug(eye_lighting=eye_lighting,floor_scale=floor_scale,fog=fog);lines=[];sequence=0;generation=0;base=None
     def command(op,body=b'',tag='startup'):
         nonlocal sequence
         packet=encode_packet(op,sequence,body)
@@ -75,7 +75,7 @@ def summarize(rows,output=None):
         with output.open('w',newline='') as f:
             writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
     print('Simulated FPGA + UART only; excludes USB, host CPU and host pacing.')
-    print('orbit s  bytes  wire ms  range ms  admission ms  VBlank ms  ACK ms  updates/s')
+    print('orbit s  bytes  wire ms  range ms  prediction ms  VBlank ms  ACK ms  updates/s')
     print('ACK ms is encoding/transmission after commit, not the host\'s entire ACK wait.')
     for window in dict.fromkeys(r['window'] for r in rows):
         samples=[r for r in rows if r['window']==window]
@@ -95,6 +95,9 @@ def main():
     g.add_argument('--scale',type=float,default=DEFAULT_SCALE)
     g.add_argument('--eye-lighting',action=argparse.BooleanOptionalAction,default=True)
     g.add_argument('--eye-light-hz',type=float,default=30.)
+    g.add_argument('--floor-scale',type=float,default=1.)
+    g.add_argument('--fog',action=argparse.BooleanOptionalAction,default=False)
+    g.add_argument('--fog-near',type=float,default=24.);g.add_argument('--fog-far',type=float,default=64.)
     s=sub.add_parser('summarize');s.add_argument('log',type=Path);s.add_argument('--csv',type=Path)
     args=parser.parse_args()
     if args.action=='generate':
@@ -102,7 +105,10 @@ def main():
         if args.frames<2 or not math.isfinite(args.fps) or args.fps<=0 or not 0<args.scale<=1.5 or any(not math.isfinite(t) or t<0 for t in args.times):
             parser.error('require at least two frames, positive finite fps, scale in (0,1.5] and nonnegative finite sample times')
         if not math.isfinite(args.eye_light_hz) or args.eye_light_hz<0: parser.error('eye light rate must be finite and nonnegative')
-        generate(args.output,args.times,args.frames,args.fps,args.scale,args.eye_lighting,args.eye_light_hz)
+        try:
+            generate(args.output,args.times,args.frames,args.fps,args.scale,args.eye_lighting,args.eye_light_hz,
+                     args.floor_scale,Fog(args.fog_near,args.fog_far) if args.fog else None)
+        except ValueError as error: parser.error(str(error))
     else: summarize(read_samples(args.log),args.csv)
 
 

@@ -457,11 +457,16 @@ def main(argv=None):
                         if profile_csv: profile_csv.writerow(sample)
                     frames+=1
                     if time.monotonic()-last>=2:
-                        now=time.monotonic(); print(f'{frames/(now-last):.1f} scene updates/s; estimated {result["cycles"]} clocks; body LOD {lod}; HDMI 60 Hz')
+                        current=None
+                        if result['cycles'] is None:
+                            current=client.status()
+                            cost=f'measured peak {current["measured_max"]}/2000 clocks (since reset)'
+                        else: cost=f'estimated {result["cycles"]} clocks'
+                        now=time.monotonic(); print(f'{frames/(now-last):.1f} scene updates/s; {cost}; body LOD {lod}; HDMI 60 Hz')
                         if samples:
                             print_profile(samples); samples.clear()
                             if profile_csv: csv_file.flush()
-                            current=client.status()
+                            if current is None: current=client.status()
                             if current.get('scanline_clipped'): print('Scanline clipping observed since reset')
                             print('Protocol errors since start:',(current['protocol_errors']-initial_errors)&65535)
                         frames=0; last=now

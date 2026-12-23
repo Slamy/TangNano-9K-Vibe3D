@@ -79,6 +79,12 @@ module renderer #(parameter BUDGET_ONLY=0) (
     assign bin_read=state[22] || state[23] || state[24] || fetch_state==PF_BIN_WAIT || fetch_state==PF_BIN_SETTLE || fetch_state==PF_BIN_CAPTURE;
     assign descriptor_address=fetch_base+fetch_word;
     assign bin_address={y[8:3],2'b00}+fetch_group;
+    // This buffer has no reset value: it is consumed only after a complete
+    // descriptor arrives. Keep reset out of its 768-bit write-enable fanout;
+    // any final write on reset is discarded with the fetch control state.
+    always @(posedge clk)
+        if(fetch_state==PF_READ && fetch_valid[2] && !cutoff)
+            prefetch_bits[fetch_tag3*32+:32]<=fetched_data;
     always @(posedge clk) begin
         fetched_data<=descriptor;
         fetch_tag1<=fetch_word; fetch_tag2<=fetch_tag1; fetch_tag3<=fetch_tag2;
@@ -118,7 +124,6 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     else fetch_word<=fetch_word+1'b1;
                 end
                 if(fetch_valid[2]) begin
-                    prefetch_bits[fetch_tag3*32+:32]<=fetched_data;
                     // Header bounds from word zero are registered before
                     // controlling the wide candidate-mask update at word one.
                     if(fetch_tag3==1 && outside_y) begin

@@ -58,18 +58,20 @@ int main(int argc,char** argv) {
         if(render && !old_render && !dut.reset_render) {
             if(profile_active) {
                 if(dut.request_ready && !old_request_ready) request_tick=time;
-                if(!validation_tick && (dut.command_state & (1u<<17))) validation_tick=time;
-                if(!wait_tick && (dut.command_state & (1u<<19))) wait_tick=time;
+                if(!wait_tick && (dut.command_state & (1u<<19))) {
+                    // Descriptor/bin checks end directly at the VBlank wait.
+                    wait_tick=time;validation_tick=time;
+                }
                 if(!reply_tick && dut.reply_ready) reply_tick=time;
             }
             old_request_ready=dut.request_ready;
+            require(!(dut.command_state & ((1u<<18)|(1u<<25)|(1u<<26))),"blocking cost prediction state entered");
             if(dut.prep_during_draw) overlap_cycles++;
             if(dut.fetch_during_prepare) fetch_overlap++;
             if(dut.three_stage_overlap) triple_overlap++;
             for(unsigned i=0;i<32;i++) if(dut.command_state & (1u<<i)) state_counts[i]++;
             if(!allow_fault) require(!dut.deadline_error,"unexpected video deadline fault");
             if(dut.render_done && dut.generation) {
-                require(dut.actual_cycles<=dut.predicted_max,"budget underestimated actual line "+std::to_string(dut.rendered_y)+" actual "+std::to_string(dut.actual_cycles)+" predicted "+std::to_string(dut.predicted_max));
                 require(dut.actual_cycles<1980,"scanline did not finish before handoff reserve");
                 worst=std::max(worst,unsigned(dut.actual_cycles)); checked_lines++;
             }
@@ -163,7 +165,7 @@ int main(int argc,char** argv) {
         if(expected_flags>=0) require(raw[1]==0x82 && raw[9]==expected_flags,"wrong staged scene flags");
         if(expected_count>=0) require(raw[1]==0x82 && raw[10]==expected_count,"replayed draw changed triangle count");
         if(profile_commands && raw[1]==0x92 && raw[6]==0)
-            std::cout<<"ACCEPT clocks="<<(raw[9]+256*raw[10])<<" line="<<(raw[11]+256*raw[12])<<std::endl;
+            std::cout<<"ACCEPT prediction=unavailable"<<std::endl;
         if(profile_commands && raw[1]==0x92 && raw[6]==6)
             std::cout<<"REJECT clocks="<<(raw[7]+256*raw[8])<<" line="<<(raw[9]+256*raw[10])<<std::endl;
 
@@ -173,7 +175,9 @@ int main(int argc,char** argv) {
             unsigned baud=unsigned(raw[14])|(unsigned(raw[15])<<8)|(unsigned(raw[16])<<16)|(unsigned(raw[17])<<24);
             require(baud==UART_BAUD,"HELLO baud does not match test transport");
         }
-        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==1,"wrong feature response");
+        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==3,"wrong feature response");
+        if((raw[1]==0x92 || raw[1]==0x96) && raw[6]==0)
+            require(raw[9]==255 && raw[10]==255 && raw[11]==255 && raw[12]==255,"prediction must be marked unavailable");
         if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12 || request[1]==0x16)) {
             auto ms=[](uint64_t ticks) { return double(ticks)/(6.0*63000.0); };
             auto cycles_ms=[&](unsigned i) { return double(state_counts[i]-before[i])/63000.0; };
@@ -181,7 +185,7 @@ int main(int argc,char** argv) {
             std::cout<<"PROFILE op="<<unsigned(request[1])<<" bytes="<<(packet.size()+1)
                      <<" wire_ms="<<ms(sent_time-command_start)<<" total_ms="<<ms(time-command_start)
                      <<" setup_ms="<<cycles_ms(7)+cycles_ms(8)
-                     <<" validation_ms="<<cycles_ms(17)+cycles_ms(18)+cycles_ms(25)+cycles_ms(26)
+                     <<" validation_ms="<<cycles_ms(18)+cycles_ms(25)+cycles_ms(26)
                      <<" vblank_wait_ms="<<cycles_ms(19)
                      <<" request_ms="<<interval(command_start,request_tick)
                      <<" range_ms="<<interval(request_tick,validation_tick)

@@ -153,8 +153,12 @@ def main():
                 frames += 1
                 if time.monotonic() - last_report >= 2:
                     now = time.monotonic()
+                    if result['cycles'] is None:
+                        current=client.status()
+                        cost=f'measured peak {current["measured_max"]}/2000 clocks (since reset)'
+                    else: cost=f'estimated {result["cycles"]} clocks'
                     print(
-                        f'{frames/(now-last_report):.1f} scene updates/s; {result["cycles"]}/2000 clocks; HDMI 60 Hz'
+                        f'{frames/(now-last_report):.1f} scene updates/s; {cost}; HDMI 60 Hz'
                     )
                     frames = 0
                     last_report = now

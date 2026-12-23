@@ -1,5 +1,39 @@
 # Slug update-rate profiling
 
+## Current fast commit path
+
+The full-frame cost-prediction renderer has been removed. The hard scanline
+cutoff already bounds live work, so the former 480-line dry run no longer
+serves admission control. Descriptor/bin range checks, CRC, patch syntax,
+source indices, generation handling and VBlank swaps remain unchanged.
+
+At 640×480, body LOD 44, floor scale 4, black fog and 30 Hz eye lighting, seven
+RTL windows with four adjacent updates each all reach 60 updates/s. Across
+those windows, request wire time averages 6.81–9.46 ms, descriptor/bin checks
+0.13–0.18 ms, cost prediction 0 ms and VBlank wait 6.79–9.48 ms. These are
+simulated timings, excluding USB and host scheduling; board rate still needs
+a live measurement. The former large-floor prediction took about 7.8 ms.
+
+```sh
+python3 tools/profile_pipeline.py generate --output build/no-predict/orbit.commands --floor-scale 4 --fog --times 0 5 10 15 20 24 26 --frames 4
+build/serial_obj/Vserial_harness 1 build/no-predict/orbit.commands --profile > build/no-predict/orbit.log
+python3 tools/profile_pipeline.py summarize build/no-predict/orbit.log --csv build/no-predict/fpga.csv
+```
+
+Feature bit 9 indicates unavailable prediction fields: `0xffff` in unchanged
+response layouts, `None` in the Python client and an empty `cycles` CSV field.
+`GET_STATUS.measured_max` and the normal demo progress line report the real
+renderer peak since reset; this is deliberately not labelled as a measurement
+of the newly committed scene. Historical timing logs remain readable. The
+`admission_ms` log/CSV column is retained for compatibility and is now zero.
+
+The placed build uses 5,776/8,640 logic cells, 4,452/6,693 registers,
+26/26 block RAMs and 5.75/10 DSP units. Compared with the previous build this
+frees 1,148 logic cells, 1,323 registers and two DSP units. Placed setup, hold,
+recovery, removal and pulse-width checks pass; minimum setup slack is +0.044 ns.
+
+The sections below retain historical results from before prediction removal.
+
 The host and UART/FPGA simulation were profiled at 640×480, body LOD 44,
 Gouraud shading, the former scale .65 and 3 Mbaud. The demo now defaults to
 scale .60 for scanline headroom; the measurements below describe the earlier

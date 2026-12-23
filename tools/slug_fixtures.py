@@ -105,7 +105,7 @@ def main():
         reference.raster(records,BACKGROUND).astype('<u2').tofile(capture)
         # Check admission as well as pixels; modified assets or settings can
         # still exceed the budget even though the default sampled orbit fits.
-        command(PRESENT,status=6 if budget_bound(records)>=1800 else 0,capture=capture)
+        command(PRESENT,capture=capture)
         print(f'Fixture {i}: {seconds:.2f}s, {len(records)} primitives, bound {budget_bound(records)} clocks')
     Path('build/slug.commands').write_text('\n'.join(commands)+'\n')
     slug.preview('build/slug.png')

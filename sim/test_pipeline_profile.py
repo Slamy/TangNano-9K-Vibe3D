@@ -10,6 +10,16 @@ from profile_pipeline import read_samples, summarize
 
 
 class ProfileTests(unittest.TestCase):
+    def test_no_predictor_has_zero_cost_prediction_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'timing.log'
+            path.write_text('PROFILE op=22 bytes=2800 wire_ms=9.33 total_ms=16.667 '
+                            'request_ms=9.33 range_ms=0.17 admission_ms=0 present_wait_ms=7.107 ack_ms=0.06 '
+                            'frame_interval_ms=16.667 tag=sample:0:24\n')
+            row=read_samples(path)[0]
+            self.assertAlmostEqual(row['ready_ms'],9.5)
+            self.assertAlmostEqual(row['deadline_slack_ms'],1000/60-9.56)
+            self.assertEqual(row['admission_ms'],0)
     def test_components_and_warmup_exclusion(self):
         line=('PROFILE op=22 bytes=2800 wire_ms=9.33 total_ms=16.667 '
               'request_ms=9.33 range_ms=0.17 admission_ms=6.2 present_wait_ms=0.907 ack_ms=0.06 ')

@@ -21,6 +21,8 @@ FEATURE_GOURAUD = 32
 FEATURE_WRAP = 64
 FEATURE_STREAM = 128
 FEATURE_SCANLINE_CUTOFF = 256
+FEATURE_NO_COST_PREDICTION = 512
+NO_COST_PREDICTION = 65535
 FRAME_STREAM = 0x16
 MAX_FRAME_PAYLOAD = 8192
 DRAW_PREPARED = 0x14
@@ -616,7 +618,9 @@ class Client:
                 if committed!=(generation+1)&65535: raise ValueError('unexpected committed generation')
                 self._stream_generation=committed; self._stream_scene=scene
                 profile['keyframe']=transfer.keyframe
-                return dict(generation=committed,cycles=cycles,busiest_line=line)
+                return dict(generation=committed,
+                            cycles=None if cycles==NO_COST_PREDICTION else cycles,
+                            busiest_line=None if line==NO_COST_PREDICTION else line)
         except BaseException:
             self._stream_scene=None; self._stream_generation=None
             raise
@@ -687,7 +691,9 @@ class Client:
             profile['wire_min_ms']=profile.get('tx_bytes',wire_bytes)*10_000/self.capabilities['baud']
             self.last_profile=profile
         generation,cycles,line=struct.unpack_from('<HHH',result,1)
-        return dict(generation=generation,cycles=cycles,busiest_line=line)
+        return dict(generation=generation,
+                    cycles=None if cycles==NO_COST_PREDICTION else cycles,
+                    busiest_line=None if line==NO_COST_PREDICTION else line)
 
     def clear(self, background: int = 0):
         return self.present([], background)
@@ -696,7 +702,8 @@ class Client:
         result = self.command(GET_STATUS)
         generation, flags, count, predicted, line, measured, fault, errors = struct.unpack_from('<HBBHHHBH',result,1)
         return dict(generation=generation, flags=flags, staged_triangles=count,
-                    predicted_max=predicted,busiest_line=line,measured_max=measured,
+                    predicted_max=None if predicted==NO_COST_PREDICTION else predicted,
+                    busiest_line=None if line==NO_COST_PREDICTION else line,measured_max=measured,
                     deadline_error=bool(fault&1),scanline_clipped=bool(fault&2),protocol_errors=errors)
 
 

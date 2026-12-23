@@ -110,6 +110,20 @@ class StreamTests(unittest.TestCase):
         c.transport='stream'
         with self.assertRaises(RuntimeError): _=c.transport_name
 
+    def test_commits_without_predicting_new_scene_cost(self):
+        scene=prepare_scene([])
+        for transport in ('stream','legacy'):
+            c=self.client();c.transport=transport;c._features=1023
+            reply=b'\0'+struct.pack('<HHH',9,65535,65535)
+            c.command=Mock(return_value=reply)
+            result=c.present_prepared(scene)
+            self.assertEqual(result,dict(generation=9,cycles=None,busiest_line=None))
+        c.command=Mock(return_value=b'\0'+struct.pack('<HBBHHHBH',9,1,44,65535,65535,1974,2,0))
+        status=c.status()
+        self.assertIsNone(status['predicted_max']);self.assertIsNone(status['busiest_line'])
+        self.assertEqual(status['measured_max'],1974)
+        self.assertTrue(status['scanline_clipped']);self.assertFalse(status['deadline_error'])
+
     def test_crc_and_lost_ack_retry_identical_packet(self):
         c=self.client();c.sequence=6;c.timeout=.001;c.retries=3
         response=encode_packet(FRAME_STREAM|128,6,b'\x08'+struct.pack('<H',8))
@@ -143,7 +157,7 @@ class StreamTests(unittest.TestCase):
             def __init__(self): self.sleeps=[]
             def read(self): return self.now
             def sleep(self,delay): self.sleeps.append(delay);self.now+=delay+.0001
-        def run(fps,pacing):
+        def run(fps,pacing,cycles=1000,duration=.08):
             clock=Clock();scene=prepare_scene([])
             class Device:
                 capabilities={'baud':BAUD};transport_name='stream'
@@ -152,7 +166,7 @@ class StreamTests(unittest.TestCase):
                 def __exit__(self,*args): pass
                 def get_features(self): return 255
                 def upload_atlas(self,*args): pass
-                def status(self): return {'protocol_errors':0}
+                def status(self): return {'protocol_errors':0,'measured_max':1974}
                 def stream_context(self): return None,self.generation
                 def present_prepared(self,*args):
                     started=clock.now
@@ -160,26 +174,31 @@ class StreamTests(unittest.TestCase):
                     self.generation+=1
                     self.last_profile=dict(transport='stream',submit_ms=(clock.now-started)*1000,
                                            submit_cpu_ms=.1,tx_bytes=100,rx_bytes=17,retries=0)
-                    return dict(generation=self.generation,cycles=1000)
+                    return dict(generation=self.generation,cycles=cycles)
             def prepare(*args):
                 clock.now+=.002
                 return PreparedFrame(scene,2.,args[1],cpu_ms=2.,geometry_ms=2.)
             with tempfile.TemporaryDirectory() as tmp:
                 path=Path(tmp)/'timings.csv'
+                output=io.StringIO()
                 with patch('slug_demo.Client',Device),patch('slug_demo.prepare_frame',side_effect=prepare), \
                      patch('slug_demo.ProcessPoolExecutor'),patch('slug_demo.time.monotonic',clock.read), \
                      patch('slug_demo.time.perf_counter',clock.read),patch('slug_demo.time.sleep',clock.sleep), \
-                     contextlib.redirect_stdout(io.StringIO()):
-                    slug_main(['--port','test','--duration','.08','--fps',str(fps),'--pacing',pacing,
+                     contextlib.redirect_stdout(output):
+                    slug_main(['--port','test','--duration',str(duration),'--fps',str(fps),'--pacing',pacing,
                                '--no-prefetch','--profile-csv',str(path)])
                 with path.open() as f: rows=list(csv.DictReader(f))
-            return clock.sleeps,rows
-        sleeps,rows=run(60,'auto')
+            return clock.sleeps,rows,output.getvalue()
+        sleeps,rows,output=run(60,'auto')
         self.assertEqual(sleeps,[]);self.assertEqual(len(rows),5)
         self.assertTrue(all(float(r['pacing_ms'])==0 and float(r['prepare_cpu_ms'])==2 for r in rows))
-        sleeps,rows=run(60,'host')
+        sleeps,rows,output=run(60,'host')
         self.assertEqual(len(sleeps),len(rows));self.assertTrue(all(float(r['pacing_overshoot_ms'])>.09 for r in rows))
-        sleeps,rows=run(30,'auto')
+        sleeps,rows,output=run(30,'auto')
         self.assertEqual(len(rows),3);self.assertTrue(all(delay>0 for delay in sleeps))
+        sleeps,rows,output=run(60,'auto',cycles=None,duration=2.1)
+        self.assertIn('measured peak 1974/2000 clocks (since reset)',output)
+        self.assertNotIn('estimated None',output)
+        self.assertTrue(all(row['cycles']=='' for row in rows))
 
 if __name__=='__main__': unittest.main()
