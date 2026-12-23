@@ -22,6 +22,7 @@ def raster(records,background=0):
     depth=np.zeros((480,RENDER_WIDTH),np.int64)
     for record in records:
         texture=record[0]&3
+        vertex_color=record[0]==130
         points=np.array([struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)],dtype=np.int64)
         x,y,q,u,v=points.T
         gouraud=texture in (1,2)
@@ -31,7 +32,7 @@ def raster(records,background=0):
         if gouraud or wrapped: q=q&262143
         solid=texture in (2,3)
         solid_color=int(u[0]) if solid else 0
-        if solid: u=np.zeros_like(u); v=np.zeros_like(v)
+        if solid and not vertex_color: u=np.zeros_like(u); v=np.zeros_like(v)
         area=int((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]))
         if area<16: continue
         mask=np.ones((480,RENDER_WIDTH),bool)
@@ -53,6 +54,7 @@ def raster(records,background=0):
             sample=(origin[:,None]+gx*((SX-starts[:,None])//16))>>12
             attributes.append(sample)
         qq,uu,vv=attributes
+        rgb_rg=(np.clip(uu>>13,0,31)<<11)|(np.clip(vv>>12,0,63)<<5) if vertex_color else None
         validq=np.clip(qq,1,262143)
         uu=np.clip(uu,0,262143 if wrapped else validq); vv=np.clip(vv,0,262143 if wrapped else validq)
         shift=np.maximum(0,17-np.floor(np.log2(validq)).astype(np.int64))
@@ -66,7 +68,7 @@ def raster(records,background=0):
             ty=np.clip(tv,0,255)*5//8
         win=mask & (qq>depth)
         colors=np.full((480,RENDER_WIDTH),solid_color,dtype=np.uint32) if solid else ATLAS[ty,tx].astype(np.uint32)
-        if record[1]&1: win &= colors!=0
+        if record[1]&1 and not vertex_color: win &= colors!=0
         gain=(((record[0]>>2)&3)<<5)|(record[1]>>3) if record[1]&4 else 128
         if gouraud:
             a,b=int(vertex_gains[1]-vertex_gains[0]),int(vertex_gains[2]-vertex_gains[0])
@@ -74,6 +76,10 @@ def raster(records,background=0):
             lx,ly=div((a*dy2-b*dy1)<<13,area),div((dx1*b-dx2*a)<<13,area)
             offset=(int(vertex_gains[0])<<9)-((lx*int(x[0])+ly*int(y[0]))>>4)
             gain=np.clip(offset+((lx*SX+ly*SY)>>4),0,65536)>>9
+        if vertex_color:
+            colors=rgb_rg|np.clip(gain>>2,0,31)
+            if record[1]&1: win &= colors!=0
+            gain=128
         colors=((((colors>>11)*gain)>>7)<<11) | (((((colors>>5)&63)*gain)>>7)<<5) | (((colors&31)*gain)>>7)
         image[win]=colors[win]
         depth[win]=qq[win]

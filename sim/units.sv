@@ -47,7 +47,7 @@ module units;
     reg clear=0, valid=0;
     reg [9:0] clear_x=0,x=0;
     reg [2:0] face=0;
-    reg solid=0,gouraud=0;
+    reg solid=0,gouraud=0,vertex_color=0;
     reg [7:0] pixel_light=128;
     reg wrap_uv=0;
     reg [20:0] wrap_region=0;

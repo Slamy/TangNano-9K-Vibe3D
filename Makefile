@@ -53,6 +53,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lightin
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_vertex_colors.py > build/vertex_colors_host_test.log 2>&1
 	$(PYTHON) sim/test_terrain.py > build/terrain_host_test.log 2>&1
 	$(PYTHON) sim/test_fog.py > build/fog_test.log 2>&1
 	$(PYTHON) sim/test_startup_probe.py > build/startup_probe_test.log 2>&1
@@ -138,3 +139,9 @@ terrain-host: | build
 terrain: terrain-host build/serial_obj/Vserial_harness
 	$(PYTHON) tools/terrain_fixtures.py
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/terrain/scene.commands --profile --max-cycles=1800; done | tee build/terrain/rtl-test.log
+
+.PHONY: vertex-colors
+vertex-colors: build/serial_obj/Vserial_harness
+	$(PYTHON) sim/test_vertex_colors.py
+	$(PYTHON) tools/vertex_color_fixtures.py
+	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/vertex-colors/scene.commands --profile --max-cycles=1800; done | tee build/vertex-colors/rtl-test.log

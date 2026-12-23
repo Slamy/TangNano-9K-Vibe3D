@@ -26,8 +26,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
 );
     localparam RENDER_WIDTH=640;
     reg [1:0] texture_id;
+    reg color_key, rectangle, solid, gouraud, wrap_uv, vertex_color;
 
-    reg color_key, rectangle, solid, gouraud, wrap_uv;
     reg [20:0] wrap_region;
     wire [20:0] pref_wrap={prefetched[9][31],prefetched[7][31],prefetched[5][31],
         prefetched[9][15:14],prefetched[7][15:14],prefetched[5][15:14],
@@ -225,7 +225,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [3:0] span_cooldown;
     reg [9:0] span_x, span_end;
     reg [2:0] span_face;
-    reg span_solid,span_gouraud,span_wrap;
+    reg span_solid,span_gouraud,span_wrap,span_vertex_color;
     reg [20:0] span_wrap_region;
     // Vertex intensities are in [0,1]. Q16 plane rounding over the
     // viewport adds <.018, so signed 18-bit [-2,2) storage is sufficient.
@@ -260,7 +260,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 span_x<=xmin;
                 span_end<=xmax;
                 span_face<={color_key,texture_id};
-                span_solid<=solid; span_gouraud<=gouraud;
+                span_solid<=solid; span_gouraud<=gouraud;span_vertex_color<=vertex_color;
                 span_wrap<=wrap_uv; span_wrap_region<=wrap_region;
                 span_illumination<=illumination_at_start; span_light_step<=light_gx;
                 span_color<=solid_color; span_light<=light_gain;
@@ -389,7 +389,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
         .x(span_x),
         .face(span_face),
         .solid(span_solid),.base_color(span_color),.light_gain(span_light),
-        .gouraud(span_gouraud),.pixel_light(pixel_light),
+        .gouraud(span_gouraud),.pixel_light(pixel_light),.vertex_color(span_vertex_color),
         .wrap_uv(span_wrap),.wrap_region(span_wrap_region),
         .texture_write(texture_write), .texture_address(texture_address), .texture_data(texture_data),
         .q(span_accum[0]),
@@ -459,18 +459,19 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         if(take_descriptor) begin
                             ox<={2'd0,prefetched[1][13:0]}; oy<={3'd0,prefetched[1][28:16]};
                             gouraud<=prefetched[17][0]!=prefetched[17][1];
-                            wrap_uv<=prefetched[1][31]; wrap_region<=pref_wrap;
+                            vertex_color<=prefetched[1][31] && prefetched[17][1:0]==2;
+                            wrap_uv<=prefetched[1][31] && !prefetched[17][1]; wrap_region<=pref_wrap;
                             light_origin<=pref_light[31:0]; light_gx<=pref_light[52:32]; light_gy<=pref_light[73:53];
                             for(integer i=0;i<3;i=i+1) begin
-                                base[(i)*18+:18]<=prefetched[2+i][17:0];
-                                ax[(i)*16+:16]<={{2{prefetched[5+2*i][13]}},prefetched[5+2*i][13:0]};
-                                by[(i)*16+:16]<={prefetched[5+2*i][30],prefetched[5+2*i][30:16]};
-                                ec[(i)*32+:32]<={{3{prefetched[6+2*i][28]}},prefetched[6+2*i][28:0]};
-                                gx[(i)*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[11+2*i];
-                                gy[(i)*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[12+2*i];
-                                edge_slope[(i)*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
-                                edge_origin[(i)*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
-                                edge_first_line[(i)*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
+                                base[i*18+:18]<=prefetched[2+i][17:0];
+                                ax[i*16+:16]<={{2{prefetched[5+2*i][13]}},prefetched[5+2*i][13:0]};
+                                by[i*16+:16]<={prefetched[5+2*i][30],prefetched[5+2*i][30:16]};
+                                ec[i*32+:32]<={{3{prefetched[6+2*i][28]}},prefetched[6+2*i][28:0]};
+                                gx[i*32+:32]<=(prefetched[17][1] && !prefetched[1][31] && i!=0) ? 0 : prefetched[11+2*i];
+                                gy[i*32+:32]<=(prefetched[17][1] && !prefetched[1][31] && i!=0) ? 0 : prefetched[12+2*i];
+                                edge_slope[i*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
+                                edge_origin[i*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
+                                edge_first_line[i*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
 
                             end
                             texture_id<=prefetched[17][1:0]; color_key<=prefetched[17][2];
@@ -578,7 +579,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         case(attr_clock)
                             4: begin
                                 accum[0]<=selected_origin_base+$signed(origin_sum[35:4]);
-                                if(solid) begin accum[1]<=0; accum[2]<=0; state<=ST_24; end
+                                if(solid && !vertex_color) begin accum[1]<=0; accum[2]<=0; state<=ST_24; end
                             end
                             6: accum[1]<=selected_origin_base+$signed(origin_sum[35:4]);
                             8: begin

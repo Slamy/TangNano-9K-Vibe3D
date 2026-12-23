@@ -37,11 +37,13 @@ python3 tools/terrain_demo.py --preview build/terrain/gouraud.png
 
 Use `--shading flat` to compare face lighting, or `--benchmark` for a complete offline animation-loop profile. See [the terrain demo](docs/terrain-demo.md) for validation and performance details.
 
+Untextured **RGB vertex colours** are also supported by the vertex-colour bitstream. Set `Vertex(..., color=0xf800)` at each vertex and `Triangle(..., texture=None)`; RGB565 channels interpolate independently. Try `python3 tools/terrain_demo.py --port /dev/ttyUSB1 --vertex-colors --profile` after rebuilding/programming. This retains 64 primitives, 96-byte descriptors and all existing textured lighting modes. See [vertex colours](docs/vertex-colors.md).
+
 `make gowin` uses Gowin EDA at `/opt/GOWIN/IDE` and a working license. Override the installation with `GOWIN_HOME=/path/to/IDE`. The wrapper forces Qt's `offscreen` mode, selects Gowin's Qt plugins/libraries and preloads system FreeType on this Linux installation. You can also open `vibe3d.gprj` in Gowin EDA. The generated bitstream is `impl/pnr/vibe3d.fs`; `make program` loads it into SRAM with openFPGALoader. Programming is separate from building.
 
 LED 0 indicates renderer readiness, LED 1 is a latched render/deadline fault, and LED 2 is a heartbeat. The button on pin 4 resets the design and clears serial/scene state. Texture RAM contents survive a button reset; power-up/programming initializes diagnostic textures. The reset controller explicitly holds the core in reset for approximately 9.6 µs after both PLLs are stable, then releases reset independently on each clock domain. Power-on does not require a button press or a PLL-unlock transition. Lock loss reasserts reset even when a derived clock stops.
 
-The current host-prepared placed build uses **5,776 / 8,640 logic resources**, **26 / 26 block RAMs** and **5.75 / 10 DSP resources** (including three 9×9 colour multipliers and two additional light-plane multipliers), and **4,452 / 6,693 registers**. Timing passes at 63 MHz rendering, 25.2 MHz pixels and 126 MHz serialization, with zero setup/hold violations; minimum reported setup slack is **+0.044 ns**. Recovery, removal and pulse-width checks also pass. The measured render-domain Fmax is 63.174 MHz. The updated bitstream still needs board verification.
+The current host-prepared placed build with vertex colours uses **5,797 / 8,640 logic resources**, **26 / 26 block RAMs** and **5.75 / 10 DSP resources** (including three 9×9 colour multipliers and two light-plane multipliers), and **4,454 / 6,693 registers**. Timing passes at 63 MHz rendering, 25.2 MHz pixels and 126 MHz serialization, with zero setup/hold violations; minimum reported setup slack is **+1.497 ns**. Recovery, removal and pulse-width checks also pass. The estimated render-domain Fmax is 69.561 MHz; the operating clock stays at 63 MHz. The updated bitstream still needs board verification.
 
 The renderer uses a fixed width of 640 pixels. The client checks the width reported by HELLO before uploading a scene.
 
@@ -255,16 +257,16 @@ The immutable active scene remains the baseline throughout decoding. Inactive wr
 | Descriptor word | Contents |
 | --- | --- |
 | 0 | Minimum Y in bits 0–15 and inclusive maximum Y in bits 16–28, Q4; `[1,0]` marks an empty primitive. Wrapped materials use bits 29–31 for tile data |
-| 1 | Origin vertex X/Y, Q4 X in bits 0–13 and Y in 16–28; Gouraud uses bits 14–15 and 29–30 for light-plane data; bit 31 enables UV wrapping |
+| 1 | Origin vertex X/Y, Q4 X in bits 0–13 and Y in 16–28; Gouraud uses bits 14–15 and 29–30 for light-plane data; bit 31 enables UV wrapping on textured materials or vertex colours on material ID 2 |
 | 2–4 | Origin q, uq, vq in low 18 bits; Gouraud uses high 14 bits for light-plane data |
 | 5, 7, 9 | Edge A in low signed 14 bits, B in signed bits 16–30. Bits 14–15 and 31 carry wrap data or canonical sign extension |
 | 6, 8, 10 | Biased edge C in low signed 29 bits; high 3 bits carry wrap data or canonical sign extension |
-| 11–16 | Signed gradients gx/gy for q, uq, vq, in Q30; solid materials reuse word 13 low 16 bits for RGB565 color and ignore UV gradients |
+| 11–16 | Signed gradients gx/gy for q, uq, vq, in Q30; constant-colour solids reuse word 13 low 16 bits for RGB565 color and ignore UV gradients |
 | 17 | Material ID bits 0–1 (0 flat atlas, 1 Gouraud atlas, 2 Gouraud solid, 3 flat solid), color key bit 2, rectangle bit 3, rectangle xmin bits 4–13 and xmax bits 14–23, lighting code bits 24–31 |
 | 18–23 | Edge pairs: slope in signed bits 0–26 and first-line low 5 bits in 27–31; origin in signed bits 0–27 and first-line high 4 bits in 28–31. Coefficients use Q16. |
 
 
-For flat materials, the lighting code is zero for full brightness; codes 1–128 select gain `(code-1)/128`. Codes 129–255 are rejected. Solid materials use word 13 low 16 bits for their base color and only interpolate q; the host emits zero UV origins.
+For flat materials, the lighting code is zero for full brightness; codes 1–128 select gain `(code-1)/128`. Codes 129–255 are rejected. Constant-colour solid materials use word 13 low 16 bits for their base color and only interpolate q; the host emits zero UV origins. Vertex-colour material ID 2 instead reuses the UV and scalar-light planes for RGB; see [the encoding and limits](docs/vertex-colors.md).
 
 For Gouraud materials, bits 4–31 of word 17 hold coefficients instead of flat light/rectangle bounds. Let `P = (C & 0xffffffff) | ((gx & 0x1fffff) << 32) | ((gy & 0x1fffff) << 53)`. `C` is signed Q16 intensity at screen origin and `gx,gy` are signed 21-bit Q16 gradients per pixel. Consecutive low-to-high chunks of P occupy words 2,3,4 bits 18–31 (14 bits each), word 17 bits 4–31 (28 bits), word 1 bits 14–15 (2 bits), and word 1 bits 29–30 (2 bits). Origin X/Y must be decoded from their low 14/13 bits. These unused bits preserve the 24-word descriptor and UART size. The host calculates coefficients from the quantized projected vertices; the FPGA evaluates the light plane with two parallel multipliers while coverage/UV preparation proceeds. Coefficients must describe intensities in `[0,1]` at the quantized triangle vertices. The signed 18-bit Q16 span accumulator covers that range plus the bounded rounding error. The shader retains its original cycle schedule.
 
@@ -281,7 +283,7 @@ Index writes carry 1–252 bytes and must remain within 20,480 texels. Palette w
 
 All responses below include status as byte zero:
 
-- **GET_FEATURES**, 3 bytes: status u8, feature mask u16. Bit 0 = RGB565-zero color key; bit 1 = rectangle primitive; bit 2 = host-prepared descriptor/bin uploads; bit 3 = solid materials and per-face lighting; bit 4 = indexed 128×160 atlas and palette upload contract; bit 5 = Gouraud lighting and packed affine light planes; bit 6 = tile-local UV wrapping; bit 7 = lossless FRAME_STREAM; bit 8 = bounded scanline cutoff instead of budget rejection; bit 9 = no blocking render-cost prediction. Older firmware returns unknown-command status.
+- **GET_FEATURES**, 3 bytes: status u8, feature mask u16. Bit 0 = RGB565-zero color key; bit 1 = rectangle primitive; bit 2 = host-prepared descriptor/bin uploads; bit 3 = solid materials and per-face lighting; bit 4 = indexed 128×160 atlas and palette upload contract; bit 5 = Gouraud lighting and packed affine light planes; bit 6 = tile-local UV wrapping; bit 7 = lossless FRAME_STREAM; bit 8 = bounded scanline cutoff instead of budget rejection; bit 9 = no blocking render-cost prediction; bit 10 = untextured RGB vertex colours. Older firmware returns unknown-command status.
 - **HELLO**, 16 bytes: status u8, version u8, capacity u8, atlas count u8 (1), width u16, height u16, baud u32, line limit u16, physical line clocks u16. With feature bit 8, line limit is the fragment-issue cutoff (1,960), not a scene admission ceiling.
 - **GET_STATUS**, 14 bytes: status u8, active generation u16, flags u8, staged triangle count u8, active predicted maximum u16, busiest validation line u16, measured rendering maximum u16, render status u8, protocol error count u16. Flag bits 0/1/2 mean active scene / building scene / poisoned scene. Render-status bit 0 is a real deadline fault; bit 1 records intentional scanline clipping since reset. The client exposes these separately as `deadline_error` and `scanline_clipped`. With feature bit 9 the predicted maximum and busiest line are `0xffff` (`None` in Python); measured maximum remains valid and is a peak since reset.
 - **Successful PRESENT / FRAME_STREAM**, 7 bytes: status u8, active generation u16, predicted maximum u16, busiest line u16. With feature bit 9 both cost fields are `0xffff`; clients expose them as `None`.

@@ -217,7 +217,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         descriptor_predicates[5] <=
                          (checked_c>134217728 || checked_c< -134217728 ||
                           (!prepared_wrap && word_buffer[31:29]!={3{word_buffer[28]}}));
-        descriptor_predicates[6] <= ((prepared_wrap && (word_buffer[1] || wrap_invalid)) || ((word_buffer[1]==word_buffer[0]) && (word_buffer[31:24]>128 || prepared_extra)) ||
+        descriptor_predicates[6] <= ((prepared_wrap && (word_buffer[1:0]==2 ? word_buffer[3] : (word_buffer[1] || wrap_invalid))) || ((word_buffer[1]==word_buffer[0]) && (word_buffer[31:24]>128 || prepared_extra)) ||
                          ((word_buffer[1]!=word_buffer[0]) && word_buffer[3]) || (word_buffer[3] && (word_buffer[13:4]>=RENDER_WIDTH || word_buffer[23:14]>=RENDER_WIDTH ||
                                            word_buffer[13:4]>word_buffer[23:14])));
         descriptor_word_types[0]<=word_index==0;descriptor_word_types[1]<=word_index==1;
@@ -337,7 +337,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                             reply_data[23:8]<=generation; reply_data[39:24]<=16'hffff;
                             reply_data[55:40]<=16'hffff; reply_length<=7;
                         end
-                        5: begin reply_data[23:8]<=16'd1023; reply_length<=3; end
+                        5: begin reply_data[23:8]<=16'd2047; reply_length<=3; end
                         6: begin reply_data[23:8]<=generation;reply_length<=3;end
                         default: reply_length<=1;
                     endcase

@@ -22,6 +22,7 @@ FEATURE_WRAP = 64
 FEATURE_STREAM = 128
 FEATURE_SCANLINE_CUTOFF = 256
 FEATURE_NO_COST_PREDICTION = 512
+FEATURE_VERTEX_COLOR = 1024
 NO_COST_PREDICTION = 65535
 FRAME_STREAM = 0x16
 MAX_FRAME_PAYLOAD = 8192
@@ -99,6 +100,7 @@ class Vertex:
     u: float = 0.
     v: float = 0.
     light: float = 1.
+    color: int | None = None
 
 
 @dataclass(frozen=True)
@@ -145,21 +147,22 @@ class Fog:
     def apply(self,triangles):
         result=[]
         for triangle in triangles:
+            vertex_color=any(v.color is not None for v in triangle.vertices)
             if not math.isfinite(triangle.light) or not 0<=triangle.light<=1:
                 raise ValueError('light must be finite in [0,1]')
-            if triangle.gouraud:
+            if triangle.gouraud or vertex_color:
                 if triangle.rectangle: raise ValueError('Gouraud rectangles are unsupported')
                 if any(not math.isfinite(v.light) or not 0<=v.light<=1 for v in triangle.vertices):
                     raise ValueError('vertex light must be finite in [0,1]')
             factors=tuple(self.visibility(v.inv_z) for v in triangle.vertices)
-            if min(factors)==1 or (triangle.texture is None and triangle.color==0):
+            if min(factors)==1 or (triangle.texture is None and triangle.color==0 and not vertex_color):
                 result.append(triangle)
             elif min(factors)==max(factors):
                 result.append(replace(triangle,light=triangle.light*factors[0]))
             elif triangle.rectangle:
                 raise ValueError('fog rectangles need constant depth')
             else:
-                vertices=tuple(replace(v,light=(v.light if triangle.gouraud else 1.)*factor)
+                vertices=tuple(replace(v,light=(v.light if triangle.gouraud or v.color is not None else 1.)*factor)
                                for v,factor in zip(triangle.vertices,factors))
                 result.append(replace(triangle,vertices=vertices,gouraud=True))
         return result
@@ -254,6 +257,14 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
         peak_gradient = 0
         for triangle_index,triangle in enumerate(triangles):
             wrap_code=wrap_codes[triangle_index]
+            vertex_color=any(v.color is not None for v in triangle.vertices)
+            if vertex_color:
+                if triangle.texture is not None or triangle.rectangle or triangle.wrap is not None:
+                    raise ValueError('vertex colors require untextured triangles without wrapping')
+                if any(not isinstance(v.color,int) or not 0<=v.color<=65535 for v in triangle.vertices):
+                    raise ValueError('all three vertex colors must be RGB565')
+                if any(not math.isfinite(v.light) or not 0<=v.light<=1 for v in triangle.vertices):
+                    raise ValueError('vertex light must be finite in [0,1]')
             if triangle.texture is not None and triangle.texture != 0:
                 raise ValueError('texture must be 0 (atlas) or None (solid)')
             if not isinstance(triangle.color,int) or not 0<=triangle.color<=65535:
@@ -270,6 +281,7 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                 if not (a.x==c.x and a.y==b.y and b.x>a.x and c.y>a.y and a.inv_z==b.inv_z==c.inv_z):
                     raise ValueError('rectangle needs top-left, top-right, bottom-left at constant depth')
             points = []
+            if vertex_color: vertex_gains=[]
             for v,(u,w) in zip(triangle.vertices,uv_sets[triangle_index]):
                 x, y = round(v.x*16), round(v.y*16)
                 q = round(v.inv_z*scale)
@@ -278,6 +290,11 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                 if not 4 <= q <= 262143:
                     raise ValueError('scene depth/gradient range exceeds supported fixed-point precision')
                 points.append((x,y,q,round((u if wrap_code is not None else max(0.,min(1.,u)))*q) if triangle.texture is not None else 0,round((w if wrap_code is not None else max(0.,min(1.,w)))*q) if triangle.texture is not None else 0))
+                if vertex_color:
+                    brightness=v.light*triangle.light
+                    r=round((v.color>>11)*brightness);g=round(((v.color>>5)&63)*brightness);b=round((v.color&31)*brightness)
+                    points[-1]=(x,y,q,r<<13,g<<12)
+                    vertex_gains.append(b<<2)
             dx1,dy1=points[1][0]-points[0][0],points[1][1]-points[0][1]
             dx2,dy2=points[2][0]-points[0][0],points[2][1]-points[0][1]
             area=dx1*dy2-dx2*dy1
@@ -293,13 +310,16 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                     for numerator in (da1*dy2-da2*dy1,dx1*da2-dx2*da1):
                         gradient=((abs(numerator)<<16)//area)*(-1 if numerator<0 else 1)
                         peak_gradient=max(peak_gradient,abs(gradient))
+                        if vertex_color and attribute!=2 and not -(1<<31)<=gradient<(1<<31):
+                            raise ValueError('vertex color gradient overflow')
                         overflow |= not -(1<<31)<=gradient<(1<<31)
-            gouraud=triangle.gouraud
+            gouraud=triangle.gouraud or vertex_color
             gain=round(triangle.light*128)
             if gouraud and area>=16:
                 try:
                     _gouraud_plane(points,vertex_gains)
                 except GouraudRangeError:
+                    if vertex_color: raise ValueError('vertex color gradient overflow')
                     # Projection can make an otherwise valid face nearly
                     # edge-on. Keep its geometry, UVs and depth; use its mean
                     # vertex intensity only for this unrepresentable face.
@@ -307,13 +327,14 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                     gain=round(sum(vertex_gains)/3)
             flags=int(bool(triangle.color_key)) | (int(bool(triangle.rectangle))<<1)
             if gain!=128 and not gouraud: flags|=4|((gain&31)<<3)
-            if triangle.texture is None:
+            if triangle.texture is None and not vertex_color:
                 points[0]=(*points[0][:3],triangle.color,0)
             slot=3 if triangle.texture is None else triangle.texture
             if gouraud:
                 slot=2 if triangle.texture is None else 1
                 points=[(x,y,q|(g<<18),u,v) for (x,y,q,u,v),g in zip(points,vertex_gains)]
             elif gain!=128: slot|=(gain>>5)<<2
+            if vertex_color: slot|=128
             if wrap_code is not None:
                 slot|=16|(((wrap_code>>18)&7)<<5)
                 points=[(x,y,q|(((wrap_code>>(6*i))&63)<<26),u,v) for i,(x,y,q,u,v) in enumerate(points)]
@@ -333,10 +354,11 @@ def prepare_record(record: bytes) -> bytes:
     their error over 480 lines is < 481/2**EDGE_FRAC pixels. RTL corrects the
     estimate using the exact biased edge equation, preserving top-left rules.
     """
-    if len(record)!=50 or (not record[0]&16 and record[0]>15):
+    if len(record)!=50 or (not record[0]&16 and record[0]>15 and record[0]!=130):
         raise ValueError('invalid triangle record')
     gain=(((record[0]>>2)&3)<<5)|(record[1]>>3) if record[1]&4 else 128
     if not record[1]&4 and (record[1]&0xf8 or record[0]&12): raise ValueError('invalid lighting flags')
+    vertex_color=record[0]==130
     gouraud=(record[0]&3) in (1,2)
     solid=(record[0]&3) in (2,3)
     p=[struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)]
@@ -355,11 +377,11 @@ def prepare_record(record: bytes) -> bytes:
             raise ValueError('invalid Gouraud record')
     if gouraud or wrapped: p=[(x,y,q&262143,u,v) for x,y,q,u,v in p]
     color=p[0][3] if solid else 0
-    if solid:
+    if solid and not vertex_color:
         if color>65535 or p[0][4] or any(v[3] or v[4] for v in p[1:]): raise ValueError('invalid solid color record')
         p=[(x,y,q,0,0) for x,y,q,u,v in p]
     for x,y,q,u,v in p:
-        if not (0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 and 4<=q<=262143 and 0<=u<=(262143 if wrapped else q) and 0<=v<=(262143 if wrapped else q)):
+        if not (0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 and 4<=q<=262143 and 0<=u<=(262143 if wrapped or vertex_color else q) and 0<=v<=(262143 if wrapped or vertex_color else q)):
             raise ValueError('invalid quantized vertex')
     x,y=zip(*(v[:2] for v in p))
     dx1,dx2=x[1]-x[0],x[2]-x[0]
@@ -407,7 +429,8 @@ def prepare_record(record: bytes) -> bytes:
                 g=(abs(n)<<16)//area*(-1 if n<0 else 1)
                 if not -(1<<31)<=g<(1<<31): raise ValueError('gradient overflow')
                 words[11+attr*2+axis]=g
-    if solid: words[13]=color
+    if solid and not vertex_color: words[13]=color
+    if vertex_color: words[1]|=1<<31
     if gouraud and not empty:
         origin,gradients=_gouraud_plane(p,vertex_gains)
         packed=(origin&0xffffffff)|((gradients[0]&0x1fffff)<<32)|((gradients[1]&0x1fffff)<<53)
@@ -469,7 +492,8 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
     if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
-    if any(t.gouraud for t in triangles): features|=FEATURE_GOURAUD
+    if any(t.gouraud or any(v.color is not None for v in t.vertices) for t in triangles): features|=FEATURE_GOURAUD
+    if any(v.color is not None for t in triangles for v in t.vertices): features|=FEATURE_VERTEX_COLOR
     if any(t.wrap is not None for t in triangles): features|=FEATURE_WRAP
     bins=tuple(bin_packets(records))
     return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(t.cache_key for t in triangles))

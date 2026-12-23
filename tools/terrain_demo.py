@@ -34,9 +34,13 @@ def surface(x,z,seconds):
 
 
 class Terrain:
-    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE):
+    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE,vertex_colors=False):
         if shading not in ('flat','gouraud'): raise ValueError('invalid shading')
         if not math.isfinite(scale) or not 0<scale<=1: raise ValueError('scale must be in (0,1]')
+        if vertex_colors and (solid or shading!='gouraud'):
+            raise ValueError('vertex colors require Gouraud shading and cannot combine with --solid')
+        self.vertex_colors=vertex_colors
+        self.colors=struct.unpack('<256H',self.atlas()[1]) if vertex_colors else None
         self.solid=solid;self.shading=shading;self.scale=scale
         self.grid=tuple((-4+i,j*1.5-3) for j in range(5) for i in range(9))
         self.faces=tuple(face for j in range(4) for i in range(8)
@@ -75,7 +79,8 @@ class Terrain:
             v=(.5+(h+.5)*159)/160
             vertices.append(Vertex((320+self.focal*(cx/depth-self.center[0]))*RENDER_WIDTH/640,
                                    240-self.focal*(cy/depth-self.center[1]),
-                                   1/depth,.5,v,gain))
+                                   1/depth,.5,v,gain,
+                                   self.colors[max(0,min(159,round((h+.5)*159)))] if self.vertex_colors else None))
         triangles=[]
         for index,face in enumerate(self.faces):
             gain=1.
@@ -85,7 +90,7 @@ class Terrain:
                 normal=unit((u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]))
                 gain=.18+.82*max(0,sum(n*l for n,l in zip(normal,light)))
             triangles.append(Triangle(tuple(vertices[i] for i in face),
-                                      texture=None if self.solid else 0,color=SOLID_COLOR,
+                                      texture=None if self.solid or self.vertex_colors else 0,color=SOLID_COLOR,
                                       light=gain,gouraud=self.shading=='gouraud',cache_key=('terrain',index)))
         return triangles
 
@@ -169,13 +174,14 @@ def main(argv=None):
     p.add_argument('--fps',type=float,default=60);p.add_argument('--duration',type=float,default=0)
     p.add_argument('--profile',action='store_true');p.add_argument('--preview',type=Path)
     p.add_argument('--seconds',type=float,default=0);p.add_argument('--solid',action='store_true')
+    p.add_argument('--vertex-colors',action='store_true',help='untextured RGB vertex gradients; requires the vertex-colour bitstream')
     p.add_argument('--shading',choices=('gouraud','flat'),default='gouraud')
     p.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='fixed framing scale in (0,1]; geometry stays at 64 triangles')
     p.add_argument('--benchmark',action='store_true',help='profile a full animation loop without a board')
     args=p.parse_args(argv)
     if not math.isfinite(args.fps) or args.fps<=0 or not math.isfinite(args.duration) or args.duration<0 or not math.isfinite(args.seconds) or args.baud<=0:
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
-    try: terrain=Terrain(args.solid,args.shading,args.scale)
+    try: terrain=Terrain(args.solid,args.shading,args.scale,args.vertex_colors)
     except ValueError as error: p.error(str(error))
     if args.preview:
         terrain.preview(args.preview,args.seconds);print(f'Wrote {args.preview}');return
@@ -186,7 +192,7 @@ def main(argv=None):
         if client.get_features()&first.scene.features!=first.scene.features:
             raise RuntimeError('Terrain requires prepared materials, atlas and selected shading support; update the FPGA bitstream')
         print('Connected:',client.capabilities,'transport:',client.transport_name)
-        if not terrain.solid: client.upload_atlas(*terrain.atlas())
+        if not terrain.solid and not terrain.vertex_colors: client.upload_atlas(*terrain.atlas())
         initial=client.status();stream=client.transport_name=='stream'
         start=last=time.monotonic();frames=0;pending=None;samples=[];period=1/args.fps
         # Spawn keeps preparation independent of serial I/O and avoids passing

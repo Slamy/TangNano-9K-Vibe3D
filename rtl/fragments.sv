@@ -10,7 +10,7 @@ module fragments (
     input wire solid,
     input wire [15:0] base_color,
     input wire [7:0] light_gain,
-    input wire gouraud,
+    input wire gouraud,vertex_color,
     input wire [7:0] pixel_light,
     input wire wrap_uv,
     input wire [20:0] wrap_region,
@@ -90,17 +90,24 @@ module fragments (
     reg [15:0] color10;
     reg [12:0] red11,blue11;
     reg [13:0] green11;
-    // A tiny delay FIFO uses the one remaining block RAM instead of 88
-    // fabric registers. Read-before-write addresses are ten clocks apart.
-    (* ram_style="block" *) reg [7:0] light_delay[0:511] /* synthesis syn_ramstyle="block_ram" */;
+    // The existing gain-delay block has room for RGB565 alongside gain.
+    // Read-before-write addresses are ten clocks apart; no RAM is added.
+    (* ram_style="block" *) reg [23:0] light_delay[0:511] /* synthesis syn_ramstyle="block_ram" */;
     reg [3:0] light_pointer;
-    reg [7:0] gain10;
+    reg [23:0] delayed;
+    wire [7:0] gain10=delayed[7:0];
+    // UV accumulators carry affine R/G in vertex-colour mode; the existing
+    // Gouraud accumulator carries B. Native RGB565 channel units round down.
+    wire [4:0] vertex_r=uq[31] ? 5'd0 : (uq[30] ? 5'd31 : uq[29:25]);
+    wire [5:0] vertex_g=vq[31] ? 6'd0 : (vq[30] ? 6'd63 : vq[29:24]);
+    wire [4:0] vertex_b=pixel_light>=124 ? 5'd31 : pixel_light[6:2];
+    wire [15:0] shaded_color=vertex_color ? delayed[23:8] : color10;
     wire [3:0] light_read=light_pointer-4'd10;
     always @(posedge clk) begin
         if(reset) light_pointer<=0;
         else light_pointer<=light_pointer+1'b1;
-        light_delay[light_pointer]<=gouraud ? pixel_light : light_gain;
-        gain10<=light_delay[light_read];
+        light_delay[light_pointer]<={vertex_r,vertex_g,vertex_b,vertex_color ? 8'd128 : (gouraud ? pixel_light : light_gain)};
+        delayed<=light_delay[light_read];
     end
     integer j;
     assign write_valid = enables[11] && pass11 && opaque11;
@@ -138,11 +145,11 @@ module fragments (
             3: index9<=atlas3[address8[11:0]];
             default: index9<=atlas4[address8[11:0]];
         endcase
-        red11<=color10[15:11]*gain10;
-        green11<=color10[10:5]*gain10;
-        blue11<=color10[4:0]*gain10;
+        red11<=shaded_color[15:11]*gain10;
+        green11<=shaded_color[10:5]*gain10;
+        blue11<=shaded_color[4:0]*gain10;
         // A discarded texel must suppress BOTH color and depth writes.
-        opaque11<=!ff[10][2] || color10!=16'd0;
+        opaque11<=!ff[10][2] || shaded_color!=16'd0;
         if(solid) color10<=base_color;
         else color10<=palette[index9];
         if (reset) enables <= 0;
