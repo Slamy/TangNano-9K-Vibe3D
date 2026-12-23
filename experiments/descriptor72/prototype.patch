@@ -1,0 +1,1366 @@
+diff --git a/Makefile b/Makefile
+index 1627791..44c82c5 100644
+--- a/Makefile
++++ b/Makefile
+@@ -12,7 +12,7 @@ ifeq ($(filter $(RENDER_WIDTH),256 640),)
+ $(error RENDER_WIDTH must be 256 or 640)
+ endif
+ GOWIN_HOME ?= /opt/GOWIN/IDE
+-CORE = rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
++CORE = rtl/descriptor_ram.sv rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
+ VIDEO = $(CORE) rtl/video_core.sv
+ RTL = $(VIDEO) rtl/tmds_encoder.sv rtl/hdmi_tx.sv rtl/reset_control.sv rtl/top.sv
+ ASSETS = assets/atlas.hex assets/palette.hex $(addprefix assets/atlas_,$(addsuffix .hex,0 1 2 3 4)) assets/sine.hex assets/reciprocal.hex assets/texture.hex assets/textures.hex assets/texture_0.hex assets/texture_1.hex assets/texture_2.hex
+@@ -60,6 +60,7 @@ build/slug.commands: build/render-config rtl/render_config.svh tools/slug_fixtur
+ slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
+ 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
+ host: | build
++	$(PYTHON) sim/test_capacity.py > build/capacity_host_test.log 2>&1
+ 	$(PYTHON) sim/test_fog.py > build/fog_test.log 2>&1
+ 	$(PYTHON) sim/test_startup_probe.py > build/startup_probe_test.log 2>&1
+ 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
+@@ -81,7 +82,7 @@ gowin: $(ASSETS)
+ 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
+ program:
+ 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
+-test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit cutoff lint
++test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit descriptor-ram capacity cutoff lint
+ clean:
+ 	rm -rf build impl
+ 
+@@ -138,3 +139,14 @@ profile-pipeline: build/serial_obj/Vserial_harness
+ eyes: build/serial_obj/Vserial_harness
+ 	$(PYTHON) tools/eye_fixtures.py
+ 	build/serial_obj/Vserial_harness 1 build/eyes/scene.commands --profile | tee build/eyes/rtl-test.log
++
++.PHONY: descriptor-ram capacity
++build/gowin-ram-model.v: tools/dsp_model.py $(GOWIN_HOME)/simlib/gw1n/prim_sim.v | build
++	$(PYTHON) tools/dsp_model.py $(GOWIN_HOME)/simlib/gw1n/prim_sim.v SDPX9B > $@
++build/descriptor_ram_obj/Vram_test: rtl/descriptor_ram.sv sim/descriptor_ram_test.sv build/gowin-ram-model.v | build
++	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal -DVIBE3D_PACKED_VENDOR_MODEL --top-module ram_test --Mdir build/descriptor_ram_obj rtl/descriptor_ram.sv sim/descriptor_ram_test.sv build/gowin-ram-model.v > build/descriptor_ram_compile.log 2>&1
++descriptor-ram: build/descriptor_ram_obj/Vram_test
++	$< | tee build/descriptor_ram_test.log
++capacity: build/serial_obj/Vserial_harness
++	$(PYTHON) tools/capacity_fixtures.py
++	build/serial_obj/Vserial_harness 0 build/capacity/scene.commands --profile | tee build/capacity/rtl-test.log
+diff --git a/rtl/frame_stream.sv b/rtl/frame_stream.sv
+index 312b03a..92f2026 100644
+--- a/rtl/frame_stream.sv
++++ b/rtl/frame_stream.sv
+@@ -44,7 +44,7 @@ module frame_stream (
+     reg keyframe,source_zero,is_bin,second;
+     reg target_next_low,target_current_low,base_low_ok,base_ok;
+     reg [7:0] source_base;
+-    reg [5:0] record_index;
++    reg [6:0] record_index;
+     reg word_load;
+     reg [31:0] word_value;
+     reg byte_primed;
+@@ -53,7 +53,7 @@ module frame_stream (
+     reg [8:0] run_end;
+     reg [2:0] header_cursor;
+     reg block_last_word,record_last,scene_empty;
+-    reg [6:0] word_index;
++    reg [7:0] word_index;
+     reg [3:0] mask,high_mask;
+     reg [4:0] run_words;
+     reg [1:0] lane;
+@@ -69,8 +69,8 @@ module frame_stream (
+             header_take<=byte_accept && (state==HEADER);
+             if(byte_accept && (state==HEADER)) begin header_index<=header_cursor;header_data<=byte_data;end
+         end
+-        block_last_word<=word_index==(is_bin ? 119 : 23);
+-        record_last<={1'b0,record_index}+7'd1==target_count;
++        block_last_word<=word_index==(is_bin ? (target_count>64 ? 149 : 119) : 23);
++        record_last<=record_index+7'd1==target_count;
+         scene_empty<=target_count==0;
+     end
+     // Register the request when entering a RAM-read state. This keeps
+@@ -88,10 +88,10 @@ module frame_stream (
+     always @(posedge clk) begin
+         if(reset) begin read_address<=0;write_address<=0;word_buffer<=0;end
+         else begin
+-            if(state==LOAD) write_address<=is_bin ? {3'd0,word_index,1'b0} :
+-                ({5'd0,record_index}<<4)+({5'd0,record_index}<<3)+word_index;
++            if(state==LOAD) write_address<=is_bin ? {2'd0,word_index,1'b0} :
++                ({4'd0,record_index}<<4)+({4'd0,record_index}<<3)+word_index;
+             else if(state==WRITE_LO && is_bin) write_address[0]<=1;
+-            if((state==LOAD)) read_address<=is_bin ? {3'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
++            if((state==LOAD)) read_address<=is_bin ? {2'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
+             else if((state==WAIT_LO) && read_response && is_bin) read_address[0]<=1;
+             if(word_load) word_buffer<=word_value;
+         end
+@@ -100,10 +100,10 @@ module frame_stream (
+         // The FIFO head is held for a complete clock before it can be popped.
+         // Arithmetic and comparisons finish here, ahead of the FSM enables.
+         byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
+-        source_bad<=keyframe || byte_data[7:6]!=0 || byte_data>=active_count;
+-        flag_bad<=byte_data>1;count_bad<=byte_data>64;
++        source_bad<=keyframe || byte_data>=72 || byte_data>=active_count;
++        flag_bad<=byte_data>1;count_bad<=byte_data>72;
+         run_count_bad<=byte_data==0 || byte_data>8;
+-        run_end<={2'd0,word_index}+{byte_data,1'b0};
++        run_end<={1'b0,word_index}+{byte_data,1'b0};
+         base_low_match<=byte_data==generation[7:0];base_high_match<=byte_data==generation[15:8];
+         next_low_match<=byte_data==next_generation[7:0];next_high_match<=byte_data==next_generation[15:8];
+         current_low_match<=byte_data==generation[7:0];current_high_match<=byte_data==generation[15:8];
+@@ -146,7 +146,7 @@ module frame_stream (
+                 case(header_cursor)
+                     0: if(flag_bad) fail(2); else keyframe<=byte_data[0];
+                     1: if(count_bad) fail(4);
+-                    4: base_low_ok<=keyframe ? byte_zero : (active_valid && base_low_match);
++                    4: base_low_ok<=keyframe ? byte_zero : (active_valid && base_low_match && ((target_count>64)==(active_count>64)));
+                     5: base_ok<=base_low_ok && (keyframe ? byte_zero : base_high_match);
+                     6: begin target_next_low<=next_low_match; target_current_low<=current_low_match; end
+                     7: begin
+@@ -164,7 +164,7 @@ module frame_stream (
+             SOURCE: begin state<=SOURCE; if(byte_accept) begin
+                 if(source_zero_byte) source_zero<=1;
+                 else if(source_bad) fail(2);
+-                else begin source_zero<=0;source_base<=({2'd0,byte_data[5:0]}<<1)+{2'd0,byte_data[5:0]}; end
++                else begin source_zero<=0;source_base<=({1'b0,byte_data[6:0]}<<1)+{1'b0,byte_data[6:0]}; end
+                 if(source_zero_byte || !source_bad) state<=CONTROL;
+             end
+             end
+@@ -174,7 +174,7 @@ module frame_stream (
+             end
+             end
+             RUN: begin state<=RUN; if(byte_accept) begin
+-                if(run_count_bad || run_end>(is_bin ? 120 : 24)) fail(2);
++                if(run_count_bad || run_end>(is_bin ? (target_count>64 ? 150 : 120) : 24)) fail(2);
+                 else begin run_words<={byte_data[3:0],1'b0};mask<=0;state<=LOAD; end
+             end
+             end
+diff --git a/rtl/renderer.sv b/rtl/renderer.sv
+index 39bd7f8..66764aa 100644
+--- a/rtl/renderer.sv
++++ b/rtl/renderer.sv
+@@ -10,9 +10,13 @@ module renderer #(parameter BUDGET_ONLY=0, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+     input wire [15:0] texture_data,
+     input wire [15:0] background,
+     output wire [10:0] descriptor_address,
++    output reg [8:0] descriptor_row,
++    output reg [1:0] descriptor_bank,
++    output reg [3:0] descriptor_lane,
+     output wire descriptor_read,bin_read,
+     input wire [31:0] descriptor,
+-    output wire [7:0] bin_address,
++    output wire [8:0] bin_address,
++    input wire large_scene,
+     input wire [15:0] bin_data,
+     output reg busy,
+     done,
+@@ -53,7 +57,102 @@ module renderer #(parameter BUDGET_ONLY=0, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+         assign prefetched[w]=prefetch_bits[w*32+:32];
+     end endgenerate
+     reg [15:0] fetch_mask;
+-    reg [1:0] fetch_group;
++    reg [2:0] fetch_group;
++    reg [6:0] fetch_slot;
++    reg [8:0] slot_row;
++    reg [1:0] slot_bank;
++    reg [3:0] slot_lane;
++    // Descriptor starts advance by 768 bits. Decode once per candidate;
++    // consecutive word reads then only increment row/bank/nibble counters.
++    always @* begin
++        slot_row=0;slot_bank=0;slot_lane=0;
++        case(fetch_slot)
++            7'd0: begin slot_row=9'd0;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd1: begin slot_row=9'd7;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd2: begin slot_row=9'd14;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd3: begin slot_row=9'd21;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd4: begin slot_row=9'd28;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd5: begin slot_row=9'd35;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd6: begin slot_row=9'd42;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd7: begin slot_row=9'd49;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd8: begin slot_row=9'd56;slot_bank=2'd2;slot_lane=4'd6;end
++            7'd9: begin slot_row=9'd64;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd10: begin slot_row=9'd71;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd11: begin slot_row=9'd78;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd12: begin slot_row=9'd85;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd13: begin slot_row=9'd92;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd14: begin slot_row=9'd99;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd15: begin slot_row=9'd106;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd16: begin slot_row=9'd113;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd17: begin slot_row=9'd120;slot_bank=2'd2;slot_lane=4'd6;end
++            7'd18: begin slot_row=9'd128;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd19: begin slot_row=9'd135;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd20: begin slot_row=9'd142;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd21: begin slot_row=9'd149;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd22: begin slot_row=9'd156;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd23: begin slot_row=9'd163;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd24: begin slot_row=9'd170;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd25: begin slot_row=9'd177;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd26: begin slot_row=9'd184;slot_bank=2'd2;slot_lane=4'd6;end
++            7'd27: begin slot_row=9'd192;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd28: begin slot_row=9'd199;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd29: begin slot_row=9'd206;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd30: begin slot_row=9'd213;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd31: begin slot_row=9'd220;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd32: begin slot_row=9'd227;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd33: begin slot_row=9'd234;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd34: begin slot_row=9'd241;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd35: begin slot_row=9'd248;slot_bank=2'd2;slot_lane=4'd6;end
++            7'd36: begin slot_row=9'd256;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd37: begin slot_row=9'd263;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd38: begin slot_row=9'd270;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd39: begin slot_row=9'd277;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd40: begin slot_row=9'd284;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd41: begin slot_row=9'd291;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd42: begin slot_row=9'd298;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd43: begin slot_row=9'd305;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd44: begin slot_row=9'd312;slot_bank=2'd2;slot_lane=4'd6;end
++            7'd45: begin slot_row=9'd320;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd46: begin slot_row=9'd327;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd47: begin slot_row=9'd334;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd48: begin slot_row=9'd341;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd49: begin slot_row=9'd348;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd50: begin slot_row=9'd355;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd51: begin slot_row=9'd362;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd52: begin slot_row=9'd369;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd53: begin slot_row=9'd376;slot_bank=2'd2;slot_lane=4'd6;end
++            7'd54: begin slot_row=9'd384;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd55: begin slot_row=9'd391;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd56: begin slot_row=9'd398;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd57: begin slot_row=9'd405;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd58: begin slot_row=9'd412;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd59: begin slot_row=9'd419;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd60: begin slot_row=9'd426;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd61: begin slot_row=9'd433;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd62: begin slot_row=9'd440;slot_bank=2'd2;slot_lane=4'd6;end
++            7'd63: begin slot_row=9'd448;slot_bank=2'd0;slot_lane=4'd0;end
++            7'd64: begin slot_row=9'd455;slot_bank=2'd0;slot_lane=4'd3;end
++            7'd65: begin slot_row=9'd462;slot_bank=2'd0;slot_lane=4'd6;end
++            7'd66: begin slot_row=9'd469;slot_bank=2'd1;slot_lane=4'd0;end
++            7'd67: begin slot_row=9'd476;slot_bank=2'd1;slot_lane=4'd3;end
++            7'd68: begin slot_row=9'd483;slot_bank=2'd1;slot_lane=4'd6;end
++            7'd69: begin slot_row=9'd490;slot_bank=2'd2;slot_lane=4'd0;end
++            7'd70: begin slot_row=9'd497;slot_bank=2'd2;slot_lane=4'd3;end
++            7'd71: begin slot_row=9'd504;slot_bank=2'd2;slot_lane=4'd6;end
++            default: begin slot_row=0;slot_bank=0;slot_lane=0;end
++        endcase
++    end
++    always @(posedge clk) begin
++        if(fetch_state==PF_SCAN && fetch_mask!=0 && fetch_mask[0]) begin
++            descriptor_row<=slot_row;descriptor_bank<=slot_bank;descriptor_lane<=slot_lane;
++        end else if(fetch_state==PF_READ && fetch_issuing) begin
++            descriptor_lane<=descriptor_lane==0 ? 8 : descriptor_lane-1'b1;
++            if(descriptor_lane!=0) begin
++                descriptor_bank<=descriptor_bank==2 ? 0 : descriptor_bank+1'b1;
++                if(descriptor_bank==2) descriptor_row<=descriptor_row+1'b1;
++            end
++        end
++    end
+     reg [10:0] fetch_base;
+     reg [4:0] fetch_word;
+     reg [31:0] fetched_data;
+@@ -77,7 +176,7 @@ module renderer #(parameter BUDGET_ONLY=0, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+     assign descriptor_read=fetch_state==PF_READ && fetch_issuing;
+     assign bin_read=state[22] || state[23] || state[24] || fetch_state==PF_BIN_WAIT || fetch_state==PF_BIN_SETTLE || fetch_state==PF_BIN_CAPTURE;
+     assign descriptor_address=fetch_base+fetch_word;
+-    assign bin_address={y[8:3],2'b00}+fetch_group;
++    assign bin_address={1'b0,y[8:3],2'b00}+(large_scene ? {3'd0,y[8:3]} : 9'd0)+fetch_group;
+     // This buffer has no reset value: it is consumed only after a complete
+     // descriptor arrives. Keep reset out of its 768-bit write-enable fanout;
+     // any final write on reset is discarded with the fetch control state.
+@@ -90,7 +189,7 @@ module renderer #(parameter BUDGET_ONLY=0, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+         if(reset || cutoff || fetch_state!=PF_READ) fetch_valid<=0;
+         else fetch_valid<={fetch_valid[1:0],fetch_issuing};
+         if(reset) begin
+-            fetch_state<=PF_IDLE;fetch_group<=0; fetch_mask<=0; fetch_base<=0;
++            fetch_state<=PF_IDLE;fetch_group<=0; fetch_mask<=0; fetch_base<=0;fetch_slot<=0;
+             fetch_word<=0; fetch_issuing<=0; fetch_exhausted<=0;
+         end else if(cutoff) begin
+             fetch_state<=PF_IDLE;fetch_issuing<=0;fetch_exhausted<=1;
+@@ -99,19 +198,19 @@ module renderer #(parameter BUDGET_ONLY=0, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+         end else if(state[24]) begin
+             fetch_mask<=bin_data;
+         end else if(state[1]) begin
+-            fetch_base<=0; fetch_word<=0;
++            fetch_base<=0; fetch_word<=0;fetch_slot<=0;
+             fetch_issuing<=0; fetch_exhausted<=0; fetch_state<=PF_SCAN;
+         end else case(fetch_state)
+             PF_SCAN: begin
+                 if(fetch_mask==0) begin
+-                    if(fetch_group==3) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
++                    if(fetch_group==(large_scene ? 4 : 3)) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
+                     else begin
+-                        fetch_group<=fetch_group+1'b1;
+-                        fetch_base<=fetch_group==0 ? 11'd384 : (fetch_group==1 ? 11'd768 : 11'd1152);
++                        fetch_group<=fetch_group+1'b1;fetch_slot<={(fetch_group+3'd1),4'b0000};
++                        fetch_base<=fetch_group==0 ? 11'd384 : (fetch_group==1 ? 11'd768 : (fetch_group==2 ? 11'd1152 : 11'd1536));
+                         fetch_state<=PF_BIN_WAIT;
+                     end
+                 end
+-                else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24; end
++                else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24;fetch_slot<=fetch_slot+1'b1; end
+                 else begin fetch_word<=0; fetch_issuing<=1; fetch_state<=PF_READ; end
+             end
+             PF_BIN_WAIT: fetch_state<=PF_BIN_SETTLE;
+@@ -127,12 +226,12 @@ module renderer #(parameter BUDGET_ONLY=0, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+                     // controlling the wide candidate-mask update at word one.
+                     if(fetch_tag3==1 && outside_y) begin
+                         fetch_issuing<=0; fetch_mask<=fetch_mask>>1;
+-                        fetch_base<=fetch_base+11'd24; fetch_state<=PF_SCAN;
++                        fetch_base<=fetch_base+11'd24;fetch_slot<=fetch_slot+1'b1; fetch_state<=PF_SCAN;
+                     end else if(fetch_tag3==23) fetch_state<=PF_READY;
+                 end
+             end
+             PF_READY: if(take_descriptor) begin
+-                fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24;
++                fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24;fetch_slot<=fetch_slot+1'b1;
+                 fetch_state<=PF_SCAN;
+             end
+             default: begin end
+diff --git a/rtl/scene.sv b/rtl/scene.sv
+index cdbe04b..f3d158c 100644
+--- a/rtl/scene.sv
++++ b/rtl/scene.sv
+@@ -4,10 +4,13 @@
+ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+     input wire clk, reset, frame_start, uart_rx,
+     output wire uart_tx,
+-    input wire [10:0] descriptor_address,
++    input wire [8:0] descriptor_row,
++    input wire [1:0] descriptor_bank,
++    input wire [3:0] descriptor_lane,
+     input wire renderer_busy,
+     output wire [31:0] descriptor_data,
+-    input wire [7:0] bin_address,
++    input wire [8:0] bin_address,
++    output wire large_scene,
+     output wire [15:0] bin_data,
+     output reg [15:0] background,
+     output reg texture_write,
+@@ -37,18 +40,18 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+     wire stream_read_grant=stream_read_valid && !renderer_busy;
+     wire stream_descriptor_grant=stream_read_grant && !stream_read_bin;
+     wire stream_bin_grant=stream_read_grant && stream_read_bin;
+-    reg [1:0] stream_read_tags,stream_bin_tags;
+-    wire stream_read_response=stream_read_tags[1];
+-    // Descriptor reads have two RAM stages. Bins use the existing texture
++    reg [2:0] stream_read_tags,stream_bin_tags;
++    wire stream_read_response=stream_read_tags[2];
++    // Baseline reads add one mapping stage to the two RAM stages. Bins use the existing texture
+     // data register as a delay while streaming, when texture writes are idle.
+-    wire [31:0] stream_read_data=stream_bin_tags[1] ? {16'd0,texture_data} : descriptor_data;
+-    wire [10:0] front_address=stream_descriptor_grant ? stream_read_address : descriptor_address;
+-    wire [7:0] front_bin_address=stream_bin_grant ? stream_read_address[7:0] : bin_address;
++    wire [31:0] stream_read_data=stream_bin_tags[2] ? {16'd0,texture_data} : descriptor_data;
++    wire [8:0] front_bin_address=stream_bin_grant ? stream_read_address[8:0] : bin_address;
++    assign large_scene=active_count>64;
+     always @(posedge clk) begin
+         if(reset) begin stream_read_tags<=0;stream_bin_tags<=0;end
+         else begin
+-            stream_read_tags<={stream_read_tags[0],stream_read_grant};
+-            stream_bin_tags<={stream_bin_tags[0],stream_read_bin};
++            stream_read_tags<={stream_read_tags[1:0],stream_read_grant};
++            stream_bin_tags<={stream_bin_tags[1:0],stream_read_bin};
+         end
+     end
+     frame_stream decoder (
+@@ -61,50 +64,59 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+         .read_ready(stream_read_grant),.read_response(stream_read_response),.read_data(stream_read_data),
+         .word_buffer(stream_word_buffer),
+         .write_valid(stream_write),.write_bin(stream_write_bin),.write_address(stream_write_address),.write_data(stream_write_data));
+-    // Explicit 512-word banks prevent synthesis rounding 1152 words to 2048.
+-    (* ram_style="block" *) reg [31:0] d00[0:511],d01[0:511],d02[0:511];
+-    (* ram_style="block" *) reg [31:0] d10[0:511],d11[0:511],d12[0:511];
+-    reg [31:0] r00,r01,r02,r10,r11,r12;
+-    reg [1:0] select0,select1;
+-    (* ram_style="block" *) reg [15:0] band_masks[0:479];
+-    reg [31:0] data0;
+-    reg [31:0] data1;
++    // Two 72-descriptor scenes use three native 512x36 blocks each. The
++    // adapter preserves the former two-clock, one-word-per-clock read port.
++    (* ram_style="block" *) reg [15:0] band_masks[0:599];
++    wire [31:0] data0,data1;
+     reg [15:0] primary_bin_data, back_bin_data;
+     wire [31:0] scan_data=active_bank ? data0 : data1;
+     assign descriptor_data=active_bank ? data1 : data0;
+     assign bin_data=active_valid ? primary_bin_data : 16'd0;
+     reg bin_write;
+-    reg [7:0] back_bin_address;
++    reg [8:0] back_bin_address;
+     reg [15:0] bin_write_data;
+-    wire [8:0] physical_main_bin=(active_bank ? 9'd240 : 9'd0)+front_bin_address;
+-    wire [8:0] physical_back_bin=(back_bank ? 9'd240 : 9'd0)+back_bin_address;
++    wire [9:0] physical_main_bin=(active_bank ? 10'd300 : 10'd0)+front_bin_address;
++    wire [9:0] physical_back_bin=(back_bank ? 10'd300 : 10'd0)+back_bin_address;
+     reg upload_write;
+     reg [4:0] upload_word;
+     reg [10:0] descriptor_base;
+-    wire memory_write=upload_write;
+     wire [31:0] memory_data=upload_stream ? stream_word_buffer : word_buffer;
+     wire [10:0] upload_address=descriptor_base+upload_word;
+-    wire [10:0] inactive_address=scan_address;
+-    wire [10:0] address0=active_bank ? inactive_address : front_address;
+-    wire [10:0] address1=active_bank ? front_address : inactive_address;
++    // One shared mapper serves inactive uploads/scans and idle-slot baseline
++    // reads. Rasterization supplies an incrementing physical address directly.
++    wire [10:0] logical_address=upload_write ? upload_address :
++        (stream_descriptor_grant ? stream_read_address : scan_address);
++    wire [8:0] map_row;
++    wire [1:0] map_bank;
++    wire [3:0] map_lane;
++    descriptor_address_map mapper(.address(logical_address),.row(map_row),.bank(map_bank),.lane(map_lane));
++    reg [8:0] mapped_row;
++    reg [1:0] mapped_bank;
++    reg [3:0] mapped_lane;
++    reg mapped_write,mapped_write_bank,baseline_read;
++    reg [31:0] mapped_data;
++    always @(posedge clk) begin
++        mapped_row<=map_row;mapped_bank<=map_bank;mapped_lane<=map_lane;
++        mapped_data<=memory_data;mapped_write_bank<=back_bank;
++        if(reset) begin mapped_write<=0;baseline_read<=0;end
++        else begin mapped_write<=upload_write;baseline_read<=stream_descriptor_grant;end
++    end
++    wire [8:0] front_row=baseline_read ? mapped_row : descriptor_row;
++    wire [1:0] front_bank=baseline_read ? mapped_bank : descriptor_bank;
++    wire [3:0] front_lane=baseline_read ? mapped_lane : descriptor_lane;
++    descriptor_ram store0(.clk(clk),.reset(reset),
++        .read_row(active_bank ? mapped_row : front_row),
++        .read_bank(active_bank ? mapped_bank : front_bank),
++        .read_lane(active_bank ? mapped_lane : front_lane),
++        .write_start_row(mapped_row),.write_start_bank(mapped_bank),.write_start_lane(mapped_lane),
++        .write_enable(mapped_write && !mapped_write_bank),.write_data(mapped_data),.read_data(data0));
++    descriptor_ram store1(.clk(clk),.reset(reset),
++        .read_row(active_bank ? front_row : mapped_row),
++        .read_bank(active_bank ? front_bank : mapped_bank),
++        .read_lane(active_bank ? front_lane : mapped_lane),
++        .write_start_row(mapped_row),.write_start_bank(mapped_bank),.write_start_lane(mapped_lane),
++        .write_enable(mapped_write && mapped_write_bank),.write_data(mapped_data),.read_data(data1));
+     always @(posedge clk) begin
+-        if(memory_write && !back_bank) case(upload_address[10:9])
+-            0:d00[upload_address[8:0]]<=memory_data;
+-            1:d01[upload_address[8:0]]<=memory_data;
+-            2:d02[upload_address[8:0]]<=memory_data;
+-            default: begin end
+-        endcase
+-        if(memory_write && back_bank) case(upload_address[10:9])
+-            0:d10[upload_address[8:0]]<=memory_data;
+-            1:d11[upload_address[8:0]]<=memory_data;
+-            2:d12[upload_address[8:0]]<=memory_data;
+-            default: begin end
+-        endcase
+-        r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]];
+-        r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]];
+-        select0<=address0[10:9]; select1<=address1[10:9];
+-        data0<=select0==0 ? r00 : (select0==1 ? r01 : r02);
+-        data1<=select1==0 ? r10 : (select1==1 ? r11 : r12);
+         if(bin_write) begin
+             band_masks[physical_back_bin]<=bin_write_data;
+             back_bin_data<=bin_write_data;
+@@ -151,10 +163,10 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+     end
+     reg command_pending;
+     always @(posedge clk) if(reset) command_pending<=0; else command_pending<=request_valid;
+-    reg op_features,op_hello,op_status,op_begin,op_draw,op_present,op_abort,op_texture,op_bins;
++    reg op_features,op_hello,op_status,op_begin,op_draw,op_present,op_abort,op_texture,op_bins,wide_bins;
+     always @(posedge clk) begin
+         op_stream<=opcode==8'h16;op_features<=opcode==8'h03; op_hello<=opcode==8'h01; op_status<=opcode==8'h02; op_begin<=opcode==8'h10;
+-        op_draw<=opcode==8'h14; op_bins<=opcode==8'h15; op_present<=opcode==8'h12; op_abort<=opcode==8'h13; op_texture<=opcode==8'h20;
++        op_draw<=opcode==8'h14; op_bins<=opcode==8'h15 || opcode==8'h17; wide_bins<=opcode==8'h17; op_present<=opcode==8'h12; op_abort<=opcode==8'h13; op_texture<=opcode==8'h20;
+     end
+     reg length_empty,length_two,length_short,texture_length_ok,bins_length_ok,capacity_exceeded;
+     reg slot_invalid,texture_header_invalid,draw_last;
+@@ -167,9 +179,9 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+     always @(posedge clk) begin
+         length_short<=payload_length<8;length_empty<=payload_length==0;
+         length_two<=payload_length==2;
+-        bins_length_ok<=payload_length>=4 && payload_length<=256 && !payload_length[0];
++        bins_length_ok<=payload_length>=(wide_bins ? 5 : 4) && payload_length<=256 && payload_length[0]==wide_bins;
+         texture_length_ok<=payload_length>=5 && payload_length<=256;
+-        capacity_exceeded<={1'b0,triangle_count}+{5'd0,batch_count}>8'd64;
++        capacity_exceeded<={1'b0,triangle_count}+{5'd0,batch_count}>8'd72;
+         draw_last<=cursor==payload_length;
+         slot_invalid<=payload_data>1;
+         texture_header_invalid<=payload_data==0 || payload_data>(texture_id==1 ? 252/2 : 252) ||
+@@ -229,6 +241,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+         scan_last_descriptor<=clear_index+8'd1==triangle_count;
+     end
+     localparam [31:0] STREAM_RECEIVE=32'd1<<30,SCAN_SETTLE=32'd1<<31;
++    localparam [31:0] SCAN_MAP_SETTLE=32'd1<<18;
+     localparam [31:0] SCAN_READ=32'd1<<10,SCAN_WAIT=32'd1<<11,SCAN_CAPTURE=32'd1<<12;
+     localparam [31:0] SCAN_BIN_READ=32'd1<<27,SCAN_BIN_WAIT=32'd1<<28,SCAN_BIN_CHECK=32'd1<<29;
+     reg scanned_bin_bad;
+@@ -237,25 +250,28 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+     reg [8:0] cursor;
+     reg [1:0] byte_no;
+     reg [31:0] word_buffer;
+-    reg [7:0] clear_index;
++    reg [8:0] clear_index;
+     reg [15:0] texture_offset;
+     reg [7:0] texel_count;
+     reg [7:0] header_index;
+     reg [7:0] texture_low;
+-    reg [7:0] bin_offset;
++    reg [8:0] bin_offset;
+     reg [15:0] allowed_bin,allowed_low;
+     reg allowed_group_before,allowed_group_equal;
+-    reg [8:0] bin_end,expected_bin_length;
++    reg [9:0] bin_end;
++    reg [8:0] expected_bin_length;
++    wire [8:0] bin_words=triangle_count>64 ? 9'd300 : 9'd240;
++    wire [2:0] bin_group=triangle_count>64 ? bin_offset%5 : {1'b0,bin_offset[1:0]};
+     reg bin_header_invalid, bin_mask_invalid;
+     always @(posedge clk) begin
+         for(integer i=0;i<16;i=i+1) allowed_low[i]<=triangle_count[3:0]>i;
+-        allowed_group_before<=triangle_count[6:4]>{1'b0,bin_offset[1:0]};
+-        allowed_group_equal<=triangle_count[6:4]=={1'b0,bin_offset[1:0]};
++        allowed_group_before<=triangle_count[6:4]>bin_group;
++        allowed_group_equal<=triangle_count[6:4]==bin_group;
+         allowed_bin<={16{allowed_group_before}} | ({16{allowed_group_equal}} & allowed_low);
+-        bin_end<={1'b0,bin_offset}+{1'b0,payload_data};
+-        expected_bin_length<=9'd2+{payload_data,1'b0};
++        bin_end<={1'b0,bin_offset}+{2'd0,payload_data};
++        expected_bin_length<=(wide_bins ? 9'd3 : 9'd2)+{payload_data,1'b0};
+         bin_mask_invalid<=({payload_data,texture_low} & ~allowed_bin)!=0;
+-        bin_header_invalid<=payload_data==0 || payload_data>127 || payload_length!={7'd0,expected_bin_length} || bin_end>240;
++        bin_header_invalid<=payload_data==0 || payload_data>(wide_bins ? 126 : 127) || payload_length!={7'd0,expected_bin_length} || bin_end>{1'b0,bin_words};
+     end
+     task automatic read_payload(input [7:0] address, input [31:0] ret);
+         begin payload_address<=address; read_return<=ret; state<=PAYLOAD_WAIT; end
+@@ -317,7 +333,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+                     reply_data<=0; reply_data[7:0]<=reply_status;
+                     case(reply_kind)
+                         1: begin
+-                            reply_data[15:8]<=1; reply_data[23:16]<=64; reply_data[31:24]<=1;
++                            reply_data[15:8]<=1; reply_data[23:16]<=72; reply_data[31:24]<=1;
+                             reply_data[47:32]<=RENDER_WIDTH; reply_data[63:48]<=480;
+                             reply_data[95:64]<=BAUD; reply_data[111:96]<=`VIBE3D_LINE_ISSUE_LIMIT;
+                             reply_data[127:112]<=2000; reply_length<=16;
+@@ -335,7 +351,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+                             reply_data[23:8]<=generation; reply_data[39:24]<=16'hffff;
+                             reply_data[55:40]<=16'hffff; reply_length<=7;
+                         end
+-                        5: begin reply_data[23:8]<=16'd1023; reply_length<=3; end
++                        5: begin reply_data[23:8]<=16'd2047; reply_length<=3; end
+                         6: begin reply_data[23:8]<=generation;reply_length<=3;end
+                         default: reply_length<=1;
+                     endcase
+@@ -385,7 +401,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+                     state<=STREAM_RECEIVE;
+                     if(stream_write) begin
+                         if(stream_write_bin) begin
+-                            bin_write<=1;back_bin_address<=stream_write_address[7:0];bin_write_data<=stream_write_data[15:0];
++                            bin_write<=1;back_bin_address<=stream_write_address[8:0];bin_write_data<=stream_write_data[15:0];
+                         end else begin
+                             upload_write<=1;upload_stream<=1;descriptor_base<={stream_write_address[10:3],3'b0};upload_word<={2'd0,stream_write_address[2:0]};
+                         end
+@@ -418,9 +434,13 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+  begin
+                     // Also assemble the two-byte BEGIN_SCENE background here.
+                     if(op_bins) begin
+-                        if(header_index==0) begin bin_offset<=payload_data; header_index<=1; read_payload(1,TEXTURE_HEADER); end
++                        if(header_index==0) begin bin_offset<={1'b0,payload_data}; header_index<=1; read_payload(1,TEXTURE_HEADER); end
++                        else if(wide_bins && header_index==1) begin
++                            if(payload_data>1) begin poisoned<=1;respond(2);end
++                            else begin bin_offset[8]<=payload_data[0];header_index<=2;read_payload(2,TEXTURE_HEADER);end
++                        end
+                         else if(bin_header_invalid) begin poisoned<=1; respond(2); end
+-                        else begin texel_count<=payload_data; cursor<=2; read_payload(2,TEXTURE_LOW); end
++                        else begin texel_count<=payload_data; cursor<=wide_bins ? 3 : 2; read_payload(wide_bins ? 3 : 2,TEXTURE_LOW); end
+                     end else if(op_begin) begin
+                         if(header_index==0) begin staged_background[7:0]<=payload_data; read_payload(1,TEXTURE_HEADER); header_index<=1; end
+                         else begin
+@@ -449,7 +469,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+                     state<=32'd1<<2;
+  begin
+                     bin_write<=1; back_bin_address<=clear_index; bin_write_data<=0;
+-                    if(clear_index==239) respond(0);
++                    if(clear_index==299) respond(0);
+                     else clear_index<=clear_index+1'b1;
+                 end
+                 end
+@@ -539,13 +559,14 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_R
+                 end
+                 state[10]: begin scan_bin_phase<=0;state<=SCAN_WAIT;end
+                 state[11]: state<=SCAN_SETTLE;
+-                state[31]: state<=scan_bin_phase ? SCAN_BIN_CHECK : SCAN_CAPTURE;
++                state[31]: state<=scan_bin_phase ? SCAN_BIN_CHECK : SCAN_MAP_SETTLE;
++                state[18]: state<=SCAN_CAPTURE;
+                 state[12]: state<=DRAW_CHECK;
+                 state[27]: begin scan_bin_phase<=1;state<=SCAN_BIN_WAIT;end
+                 state[28]: state<=SCAN_SETTLE;
+                 state[29]: begin
+                     if(scanned_bin_bad) begin scan_stream<=0;poisoned<=1;respond(5);end
+-                    else if(bin_offset==239) begin
++                    else if(bin_offset==bin_words-1'b1) begin
+                         scan_stream<=0;state<=PRESENT_SETTLE;
+                     end else begin bin_offset<=bin_offset+1'b1;back_bin_address<=back_bin_address+1'b1;state<=SCAN_BIN_READ;end
+                 end
+diff --git a/rtl/serial_link.sv b/rtl/serial_link.sv
+index 4a2531b..3389a3e 100644
+--- a/rtl/serial_link.sv
++++ b/rtl/serial_link.sv
+@@ -129,7 +129,7 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
+         payload_end<=payload_length[13:0]+14'd6;
+         crc_high_index<=payload_length[13:0]+14'd7;
+         packet_size<=payload_length[13:0]+14'd8;
+-        length_valid<=payload_length<=(stream_mode ? 8192 : 256);
++        length_valid<=payload_length<=(stream_mode ? 9216 : 256);
+     end
+     // Scene retains reply_data through transmission and until the next
+     // non-replayed response. Use that same storage for cached ACK bodies.
+diff --git a/rtl/video_core.sv b/rtl/video_core.sv
+index e9fba40..0913650 100644
+--- a/rtl/video_core.sv
++++ b/rtl/video_core.sv
+@@ -45,8 +45,12 @@ module video_core #(parameter UART_BAUD=3000000, RENDER_WIDTH=`VIBE3D_RENDER_WID
+     (* async_reg="true" *) reg [1:0] pixel_fault_sync;
+     assign deadline_error = error_pixel || error_sync[1];
+     wire [10:0] descriptor_address;
++    wire [8:0] descriptor_row;
++    wire [1:0] descriptor_bank;
++    wire [3:0] descriptor_lane;
+     wire [31:0] descriptor_data;
+-    wire [7:0] bin_address;
++    wire [8:0] bin_address;
++    wire large_scene;
+     wire [15:0] bin_data, background;
+     wire texture_write;
+     wire [15:0] texture_address;
+@@ -55,14 +59,14 @@ module video_core #(parameter UART_BAUD=3000000, RENDER_WIDTH=`VIBE3D_RENDER_WID
+     wire descriptor_read,bin_read;
+     scene #(.BAUD(UART_BAUD),.RENDER_WIDTH(RENDER_WIDTH)) commands (
+         .clk(render_clk),.reset(reset_render),.frame_start(frame_sync[1]!=frame_seen),
+-        .uart_rx(uart_rx),.uart_tx(uart_tx),.descriptor_address(descriptor_address),
+-        .descriptor_data(descriptor_data),.renderer_busy(render_busy),.bin_address(bin_address),.bin_data(bin_data),
++        .uart_rx(uart_rx),.uart_tx(uart_tx),.descriptor_row(descriptor_row),.descriptor_bank(descriptor_bank),.descriptor_lane(descriptor_lane),
++        .descriptor_data(descriptor_data),.renderer_busy(render_busy),.bin_address(bin_address),.bin_data(bin_data),.large_scene(large_scene),
+         .background(background),.texture_write(texture_write),.texture_address(texture_address),
+         .texture_data(texture_data),.measured_max(max_cycles),.deadline_error(error_render || pixel_fault_sync[1]),.scanline_clipped(clipped_render));
+     renderer #(.RENDER_WIDTH(RENDER_WIDTH)) draw (
+         .clk(render_clk),.reset(reset_render),.line_start(line_start),.line_y(job_y),
+-        .background(background),.descriptor_address(descriptor_address),.descriptor(descriptor_data),.descriptor_read(descriptor_read),.bin_read(bin_read),
+-        .bin_address(bin_address),.bin_data(bin_data),.texture_write(texture_write),
++        .background(background),.descriptor_row(descriptor_row),.descriptor_bank(descriptor_bank),.descriptor_lane(descriptor_lane),.descriptor_address(descriptor_address),.descriptor(descriptor_data),.descriptor_read(descriptor_read),.bin_read(bin_read),
++        .bin_address(bin_address),.bin_data(bin_data),.large_scene(large_scene),.texture_write(texture_write),
+         .texture_address(texture_address),.texture_data(texture_data),
+         .busy(render_busy),.done(render_done),.write_valid(write_valid),.write_x(write_x),
+         .write_color(write_color),.write_pair(write_pair),.cycles(cycles),.max_cycles(max_cycles),.clipped(line_clipped));
+diff --git a/scripts/build.tcl b/scripts/build.tcl
+index ea4618d..2fa109f 100644
+--- a/scripts/build.tcl
++++ b/scripts/build.tcl
+@@ -24,7 +24,7 @@ set_option -place_option 2
+ set_option -route_option 2
+ # tools/check_timing.py consumes the text report, not the default HTML report.
+ set_option -gen_text_timing_rpt 1
+-foreach source {edge_estimate frame_stream fragments renderer uart serial_link scene video_core tmds_encoder hdmi_tx reset_control top} {
++foreach source {descriptor_ram edge_estimate frame_stream fragments renderer uart serial_link scene video_core tmds_encoder hdmi_tx reset_control top} {
+     if {$source eq "top" && [info exists env(RENDER_WIDTH)]} {
+         add_file -type verilog build/top-configured.sv
+     } else {add_file -type verilog "rtl/${source}.sv"}
+diff --git a/sim/serial.cpp b/sim/serial.cpp
+index 13c55b7..a8fa97b 100644
+--- a/sim/serial.cpp
++++ b/sim/serial.cpp
+@@ -65,7 +65,7 @@ int main(int argc,char** argv) {
+                 if(!reply_tick && dut.reply_ready) reply_tick=time;
+             }
+             old_request_ready=dut.request_ready;
+-            require(!(dut.command_state & ((1u<<18)|(1u<<25)|(1u<<26))),"blocking cost prediction state entered");
++            require(!(dut.command_state & ((1u<<25)|(1u<<26))),"blocking cost prediction state entered");
+             if(dut.prep_during_draw) overlap_cycles++;
+             if(dut.fetch_during_prepare) fetch_overlap++;
+             if(dut.three_stage_overlap) triple_overlap++;
+@@ -175,7 +175,7 @@ int main(int argc,char** argv) {
+             unsigned baud=unsigned(raw[14])|(unsigned(raw[15])<<8)|(unsigned(raw[16])<<16)|(unsigned(raw[17])<<24);
+             require(baud==UART_BAUD,"HELLO baud does not match test transport");
+         }
+-        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==3,"wrong feature response");
++        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==7,"wrong feature response");
+         if((raw[1]==0x92 || raw[1]==0x96) && raw[6]==0)
+             require(raw[9]==255 && raw[10]==255 && raw[11]==255 && raw[12]==255,"prediction must be marked unavailable");
+         if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12 || request[1]==0x16)) {
+@@ -185,7 +185,7 @@ int main(int argc,char** argv) {
+             std::cout<<"PROFILE op="<<unsigned(request[1])<<" bytes="<<(packet.size()+1)
+                      <<" wire_ms="<<ms(sent_time-command_start)<<" total_ms="<<ms(time-command_start)
+                      <<" setup_ms="<<cycles_ms(7)+cycles_ms(8)
+-                     <<" validation_ms="<<cycles_ms(18)+cycles_ms(25)+cycles_ms(26)
++                     <<" validation_ms="<<cycles_ms(25)+cycles_ms(26)
+                      <<" vblank_wait_ms="<<cycles_ms(19)
+                      <<" request_ms="<<interval(command_start,request_tick)
+                      <<" range_ms="<<interval(request_tick,validation_tick)
+diff --git a/sim/test_stream.py b/sim/test_stream.py
+index d7b0166..c95e01b 100644
+--- a/sim/test_stream.py
++++ b/sim/test_stream.py
+@@ -82,7 +82,7 @@ class StreamTests(unittest.TestCase):
+             with self.assertRaises(ValueError): bins_image(dataclasses.replace(scene,bins=packets))
+ 
+     def test_long_packet_only_for_frame(self):
+-        p=bytes(range(256))*32
++        p=bytes(range(256))*(MAX_FRAME_PAYLOAD//256)
+         self.assertEqual(decode_packet(encode_packet(FRAME_STREAM,65535,p)),(FRAME_STREAM,65535,p))
+         for op in (DRAW_PREPARED,FRAME_STREAM|128):
+             with self.assertRaises(ValueError): encode_packet(op,1,p)
+diff --git a/tools/dsp_model.py b/tools/dsp_model.py
+index 901af68..1c96fac 100644
+--- a/tools/dsp_model.py
++++ b/tools/dsp_model.py
+@@ -1,5 +1,5 @@
+ #!/usr/bin/env python3
+-"""Select unchanged DSP/GSR simulation modules from the installed Gowin library.
++"""Select unchanged simulation modules from the installed Gowin library.
+ 
+ Other primitives use Verilog constructs unsupported by Verilator. The extracted
+ vendor model stays in build/ and is never part of the synthesized design.
+@@ -8,7 +8,7 @@ from pathlib import Path
+ import re
+ import sys
+ source=Path(sys.argv[1]).read_text()
+-for name in ('GSR','ALU54D'):
++for name in sys.argv[2:] or ('GSR','ALU54D'):
+     match=re.search(r'^module\s+'+name+r'\b.*?^endmodule\b',source,re.M|re.S)
+     if match is None: raise ValueError(f'missing {name} in Gowin simulation library')
+     print(match[0])
+diff --git a/tools/frame_codec.py b/tools/frame_codec.py
+index 9705056..b8c9b19 100644
+--- a/tools/frame_codec.py
++++ b/tools/frame_codec.py
+@@ -59,16 +59,19 @@ def unpatch_words(data, cursor, base):
+ 
+ 
+ def bins_image(scene):
+-    data=bytearray(480);covered=0
++    large=len(scene.records)>64
++    words=300 if large else 240
++    header=3 if large else 2
++    data=bytearray(words*2);covered=0
+     for p in scene.bins:
+-        if len(p)<2: raise ValueError('short bin packet')
+-        offset,count=p[:2]
+-        if not 1<=count<=127 or offset+count>240 or len(p)!=2+2*count:
++        if len(p)<header: raise ValueError('short bin packet')
++        offset,count=struct.unpack_from('<HB',p) if large else p[:2]
++        if not 1<=count<=(126 if large else 127) or offset+count>words or len(p)!=header+2*count:
+             raise ValueError('invalid bin packet')
+         mask=((1<<count)-1)<<offset
+         if covered&mask: raise ValueError('overlapping bin packets')
+-        data[offset*2:(offset+count)*2]=p[2:];covered|=mask
+-    if covered!=(1<<240)-1: raise ValueError('frame requires all 240 bin words')
++        data[offset*2:(offset+count)*2]=p[header:];covered|=mask
++    if covered!=(1<<words)-1: raise ValueError(f'frame requires all {words} bin words')
+     return bytes(data)
+ 
+ 
+@@ -86,14 +89,17 @@ class PreparedTransfer:
+ 
+ 
+ def prepare_transfer(scene, base, generation):
+-    if len(scene.records)>64 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
++    if len(scene.records)>72 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
++    # Different mask strides need a keyframe; ordinary <=64 scenes retain
++    # their existing packet size and baseline decoding cost.
++    if base is not None and ((len(scene.records)>64)!=(len(base.records)>64)): base=None
+     lookup={key:i for i,key in enumerate(scene_keys(base))} if base is not None else {}
+     out=bytearray()
+     for key,record in zip(scene_keys(scene),scene.records):
+         source=lookup.get(key,128)
+         out.append(source)
+         out.extend(patch_words(record,base.records[source] if source!=128 else ZERO_RECORD))
+-    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else ZERO_BINS))
++    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else bytes(600 if len(scene.records)>64 else 480)))
+     return PreparedTransfer(scene,bytes(out),generation,base is None)
+ 
+ 
+@@ -106,8 +112,9 @@ def transfer_payload(transfer):
+ def decode_transfer(payload, base, generation):
+     if len(payload)<8: raise ValueError('short frame header')
+     flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
+-    if flags>1 or count>64 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
++    if flags>1 or count>72 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+     if (flags and bgen!=0) or (not flags and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')
++    if not flags and ((count>64)!=(len(base.records)>64)): raise ValueError('wrong bin stride baseline')
+     cursor=8; records=[]
+     for _ in range(count):
+         if cursor>=len(payload): raise ValueError('missing source')
+@@ -116,6 +123,6 @@ def decode_transfer(payload, base, generation):
+         elif flags or source>=len(base.records): raise ValueError('invalid source descriptor')
+         else: original=base.records[source]
+         record,cursor=unpatch_words(payload,cursor,original);records.append(record)
+-    bins,cursor=unpatch_words(payload,cursor,ZERO_BINS if flags else bins_image(base))
++    bins,cursor=unpatch_words(payload,cursor,bytes(600 if count>64 else 480) if flags else bins_image(base))
+     if cursor!=len(payload): raise ValueError('trailing frame data')
+     return tuple(records),bins,bg,target
+diff --git a/tools/startup_fixtures.py b/tools/startup_fixtures.py
+index 4a5ebf9..5c2b87d 100644
+--- a/tools/startup_fixtures.py
++++ b/tools/startup_fixtures.py
+@@ -4,7 +4,7 @@ from vibe3d import HELLO,RENDER_WIDTH,BAUD,encode_packet
+ import struct
+ 
+ out=Path('build');out.mkdir(exist_ok=True)
+-hello=bytes((0,1,64,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
++hello=bytes((0,1,72,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
+ for name,data in (
+     ('startup-requests',b''.join(b'\0'+encode_packet(HELLO,i) for i in range(3))),
+     ('startup-responses',b''.join(encode_packet(HELLO|128,i,hello) for i in range(3))),
+diff --git a/tools/vibe3d.py b/tools/vibe3d.py
+index afec8d2..27ff626 100644
+--- a/tools/vibe3d.py
++++ b/tools/vibe3d.py
+@@ -24,11 +24,14 @@ FEATURE_WRAP = 64
+ FEATURE_STREAM = 128
+ FEATURE_SCANLINE_CUTOFF = 256
+ FEATURE_NO_COST_PREDICTION = 512
++FEATURE_PRIMITIVES_72 = 1024
++MAX_PRIMITIVES = 72
+ NO_COST_PREDICTION = 65535
+ FRAME_STREAM = 0x16
+-MAX_FRAME_PAYLOAD = 8192
++MAX_FRAME_PAYLOAD = 9216
+ DRAW_PREPARED = 0x14
+ WRITE_BINS = 0x15
++WRITE_BINS_WIDE = 0x17
+ BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
+ STATUS_NAMES = {1: 'unknown command', 2: 'invalid payload', 3: 'no usable staged scene',
+                 4: 'triangle capacity exceeded', 5: 'invalid vertex or arithmetic overflow',
+@@ -224,8 +227,8 @@ def _wrap_region(code):
+ 
+ 
+ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
+-    if len(triangles) > 64:
+-        raise ValueError('at most 64 triangles after clipping')
++    if len(triangles) > MAX_PRIMITIVES:
++        raise ValueError('at most 72 triangles after clipping')
+     if not triangles:
+         return []
+     vertices = [v for t in triangles for v in t.vertices]
+@@ -433,20 +436,25 @@ def prepare_records(records):
+ 
+ 
+ def prepare_bins(records):
+-    """Sixty bands, four 16-bit candidate-mask words per band."""
+-    masks=[0]*240
++    """Sixty bands; keep the four-group wire format for scenes up to 64."""
++    if len(records)>MAX_PRIMITIVES: raise ValueError("at most 72 descriptors")
++    groups=5 if len(records)>64 else 4
++    masks=[0]*(60*groups)
+     for index,record in enumerate(records):
+         lo,hi=struct.unpack_from('<HH',record)
+         hi&=8191
+         first=(lo+7)//16; last=(hi+1-8)//16
+         if first>last: continue
+         for band in range(first//8,last//8+1):
+-            masks[band*4+index//16]|=1<<(index%16)
+-    return struct.pack('<240H',*masks)
++            masks[band*groups+index//16]|=1<<(index%16)
++    return struct.pack('<%dH'%len(masks),*masks)
+ 
+ 
+ def bin_packets(records):
+     data=prepare_bins(records)
++    if len(records)>64:
++        return [struct.pack('<HB',offset//2,len(data[offset:offset+252])//2)+data[offset:offset+252]
++                for offset in range(0,len(data),252)]
+     return [bytes((offset//2,len(data[offset:offset+254])//2))+data[offset:offset+254]
+             for offset in range(0,len(data),254)]
+ 
+@@ -468,6 +476,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
+     records=prepare_records(pack_triangles(triangles))
+     struct.pack('<H',background)  # Reject bad backgrounds before any command.
+     features=FEATURE_PREPARED | FEATURE_ATLAS
++    if len(records)>64: features|=FEATURE_PRIMITIVES_72
+     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
+     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
+     if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
+@@ -518,8 +527,9 @@ class Client:
+                     self.serial.open()
+             # Legacy firmware reports three slots; allow HELLO so feature
+             # negotiation can explain the required atlas firmware update.
+-            if len(info) != 16 or info[1:3] != bytes([1,64]) or info[3] not in (1,3):
++            if len(info) != 16 or info[1] != 1 or info[2] not in (64,72) or info[3] not in (1,3):
+                 raise ValueError('unsupported FPGA capabilities')
++            self.primitive_limit=info[2]
+             self.capabilities = dict(zip(('width','height','baud','line_limit','line_clocks'),
+                                         struct.unpack_from('<HHIHH',info,4)))
+             if self.capabilities['width']!=RENDER_WIDTH:
+@@ -602,7 +612,7 @@ class Client:
+         started=time.perf_counter();cpu_started=time.thread_time()
+         try:
+             for recovery in range(2):
+-                if transfer is None or transfer.base_generation!=generation or transfer.scene!=scene or transfer.keyframe!=(base is None):
++                if transfer is None or transfer.base_generation!=generation or transfer.scene!=scene or transfer.keyframe!=(base is None or ((len(base.records)>64)!=(len(scene.records)>64))):
+                     t=time.perf_counter(); transfer=prepare_transfer(scene,base,generation)
+                     profile['encode_ms']+=(time.perf_counter()-t)*1000
+                 try:
+@@ -663,6 +673,8 @@ class Client:
+         return self.present_prepared(prepare_scene(triangles,background,fog))
+ 
+     def present_prepared(self, scene: PreparedScene, transfer=None) -> dict:
++        if len(scene.records)>getattr(self,"primitive_limit",64):
++            raise ValueError("scene exceeds FPGA primitive capacity")
+         if scene.features and self.get_features() & scene.features != scene.features:
+             raise RuntimeError('scene features require the updated FPGA bitstream; run make gowin and make program')
+         if self.transport_name=='stream': return self._present_stream(scene,transfer)
+@@ -683,7 +695,7 @@ class Client:
+             for i in range(0,len(scene.records),2):
+                 timed_command('draw_ms',DRAW_PREPARED,b''.join(scene.records[i:i+2]))
+             for payload in scene.bins:
+-                timed_command('bins_ms',WRITE_BINS,payload)
++                timed_command('bins_ms',WRITE_BINS_WIDE if len(scene.records)>64 else WRITE_BINS,payload)
+             result=timed_command('present_ms',PRESENT)
+         finally:
+             profile['submit_ms']=(time.perf_counter()-started)*1000
+diff --git a/vibe3d.gprj b/vibe3d.gprj
+index a091023..f4a3d90 100644
+--- a/vibe3d.gprj
++++ b/vibe3d.gprj
+@@ -5,6 +5,7 @@
+   <Version>5</Version>
+   <Device name="GW1NR-9C" pn="GW1NR-LV9QN88PC6/I5">gw1nr9c-004</Device>
+   <FileList>
++    <File path="rtl/descriptor_ram.sv" type="file.verilog" enable="1"/>
+     <File path="rtl/uart.sv" type="file.verilog" enable="1"/>
+     <File path="rtl/serial_link.sv" type="file.verilog" enable="1"/>
+     <File path="rtl/scene.sv" type="file.verilog" enable="1"/>
+diff --git a/rtl/descriptor_ram.sv b/rtl/descriptor_ram.sv
+new file mode 100644
+index 0000000..fc2d753
+--- /dev/null
++++ b/rtl/descriptor_ram.sv
+@@ -0,0 +1,248 @@
++`timescale 1ns/1ps
++// Upload/baseline address mapping, registered by scene before accessing RAM.
++module descriptor_address_map(input wire [10:0] address,
++    output wire [8:0] row,output reg [1:0] bank,output reg [3:0] lane);
++    // Split constant division into small decode tables and a bounded residue
++    // correction. This avoids a long synthesized reciprocal-multiply path.
++    reg [8:0] high_row;
++    reg [4:0] high_residue,low_residue;
++    reg [3:0] low_row;
++    always @* begin
++        high_row=0;high_residue=0;
++        case(address[10:5])
++            6'd0: begin high_row=9'd0;high_residue=5'd0;end
++            6'd1: begin high_row=9'd9;high_residue=5'd13;end
++            6'd2: begin high_row=9'd18;high_residue=5'd26;end
++            6'd3: begin high_row=9'd28;high_residue=5'd12;end
++            6'd4: begin high_row=9'd37;high_residue=5'd25;end
++            6'd5: begin high_row=9'd47;high_residue=5'd11;end
++            6'd6: begin high_row=9'd56;high_residue=5'd24;end
++            6'd7: begin high_row=9'd66;high_residue=5'd10;end
++            6'd8: begin high_row=9'd75;high_residue=5'd23;end
++            6'd9: begin high_row=9'd85;high_residue=5'd9;end
++            6'd10: begin high_row=9'd94;high_residue=5'd22;end
++            6'd11: begin high_row=9'd104;high_residue=5'd8;end
++            6'd12: begin high_row=9'd113;high_residue=5'd21;end
++            6'd13: begin high_row=9'd123;high_residue=5'd7;end
++            6'd14: begin high_row=9'd132;high_residue=5'd20;end
++            6'd15: begin high_row=9'd142;high_residue=5'd6;end
++            6'd16: begin high_row=9'd151;high_residue=5'd19;end
++            6'd17: begin high_row=9'd161;high_residue=5'd5;end
++            6'd18: begin high_row=9'd170;high_residue=5'd18;end
++            6'd19: begin high_row=9'd180;high_residue=5'd4;end
++            6'd20: begin high_row=9'd189;high_residue=5'd17;end
++            6'd21: begin high_row=9'd199;high_residue=5'd3;end
++            6'd22: begin high_row=9'd208;high_residue=5'd16;end
++            6'd23: begin high_row=9'd218;high_residue=5'd2;end
++            6'd24: begin high_row=9'd227;high_residue=5'd15;end
++            6'd25: begin high_row=9'd237;high_residue=5'd1;end
++            6'd26: begin high_row=9'd246;high_residue=5'd14;end
++            6'd27: begin high_row=9'd256;high_residue=5'd0;end
++            6'd28: begin high_row=9'd265;high_residue=5'd13;end
++            6'd29: begin high_row=9'd274;high_residue=5'd26;end
++            6'd30: begin high_row=9'd284;high_residue=5'd12;end
++            6'd31: begin high_row=9'd293;high_residue=5'd25;end
++            6'd32: begin high_row=9'd303;high_residue=5'd11;end
++            6'd33: begin high_row=9'd312;high_residue=5'd24;end
++            6'd34: begin high_row=9'd322;high_residue=5'd10;end
++            6'd35: begin high_row=9'd331;high_residue=5'd23;end
++            6'd36: begin high_row=9'd341;high_residue=5'd9;end
++            6'd37: begin high_row=9'd350;high_residue=5'd22;end
++            6'd38: begin high_row=9'd360;high_residue=5'd8;end
++            6'd39: begin high_row=9'd369;high_residue=5'd21;end
++            6'd40: begin high_row=9'd379;high_residue=5'd7;end
++            6'd41: begin high_row=9'd388;high_residue=5'd20;end
++            6'd42: begin high_row=9'd398;high_residue=5'd6;end
++            6'd43: begin high_row=9'd407;high_residue=5'd19;end
++            6'd44: begin high_row=9'd417;high_residue=5'd5;end
++            6'd45: begin high_row=9'd426;high_residue=5'd18;end
++            6'd46: begin high_row=9'd436;high_residue=5'd4;end
++            6'd47: begin high_row=9'd445;high_residue=5'd17;end
++            6'd48: begin high_row=9'd455;high_residue=5'd3;end
++            6'd49: begin high_row=9'd464;high_residue=5'd16;end
++            6'd50: begin high_row=9'd474;high_residue=5'd2;end
++            6'd51: begin high_row=9'd483;high_residue=5'd15;end
++            6'd52: begin high_row=9'd493;high_residue=5'd1;end
++            6'd53: begin high_row=9'd502;high_residue=5'd14;end
++            6'd54: begin high_row=9'd512;high_residue=5'd0;end
++            6'd55: begin high_row=9'd521;high_residue=5'd13;end
++            6'd56: begin high_row=9'd530;high_residue=5'd26;end
++            6'd57: begin high_row=9'd540;high_residue=5'd12;end
++            6'd58: begin high_row=9'd549;high_residue=5'd25;end
++            6'd59: begin high_row=9'd559;high_residue=5'd11;end
++            6'd60: begin high_row=9'd568;high_residue=5'd24;end
++            6'd61: begin high_row=9'd578;high_residue=5'd10;end
++            6'd62: begin high_row=9'd587;high_residue=5'd23;end
++            6'd63: begin high_row=9'd597;high_residue=5'd9;end
++        endcase
++        low_row=0;low_residue=0;
++        case(address[4:0])
++            5'd0: begin low_row=4'd0;low_residue=5'd0;end
++            5'd1: begin low_row=4'd0;low_residue=5'd8;end
++            5'd2: begin low_row=4'd0;low_residue=5'd16;end
++            5'd3: begin low_row=4'd0;low_residue=5'd24;end
++            5'd4: begin low_row=4'd1;low_residue=5'd5;end
++            5'd5: begin low_row=4'd1;low_residue=5'd13;end
++            5'd6: begin low_row=4'd1;low_residue=5'd21;end
++            5'd7: begin low_row=4'd2;low_residue=5'd2;end
++            5'd8: begin low_row=4'd2;low_residue=5'd10;end
++            5'd9: begin low_row=4'd2;low_residue=5'd18;end
++            5'd10: begin low_row=4'd2;low_residue=5'd26;end
++            5'd11: begin low_row=4'd3;low_residue=5'd7;end
++            5'd12: begin low_row=4'd3;low_residue=5'd15;end
++            5'd13: begin low_row=4'd3;low_residue=5'd23;end
++            5'd14: begin low_row=4'd4;low_residue=5'd4;end
++            5'd15: begin low_row=4'd4;low_residue=5'd12;end
++            5'd16: begin low_row=4'd4;low_residue=5'd20;end
++            5'd17: begin low_row=4'd5;low_residue=5'd1;end
++            5'd18: begin low_row=4'd5;low_residue=5'd9;end
++            5'd19: begin low_row=4'd5;low_residue=5'd17;end
++            5'd20: begin low_row=4'd5;low_residue=5'd25;end
++            5'd21: begin low_row=4'd6;low_residue=5'd6;end
++            5'd22: begin low_row=4'd6;low_residue=5'd14;end
++            5'd23: begin low_row=4'd6;low_residue=5'd22;end
++            5'd24: begin low_row=4'd7;low_residue=5'd3;end
++            5'd25: begin low_row=4'd7;low_residue=5'd11;end
++            5'd26: begin low_row=4'd7;low_residue=5'd19;end
++            5'd27: begin low_row=4'd8;low_residue=5'd0;end
++            5'd28: begin low_row=4'd8;low_residue=5'd8;end
++            5'd29: begin low_row=4'd8;low_residue=5'd16;end
++            5'd30: begin low_row=4'd8;low_residue=5'd24;end
++            5'd31: begin low_row=4'd9;low_residue=5'd5;end
++        endcase
++    end
++    wire [5:0] residue={1'b0,high_residue}+{1'b0,low_residue};
++    wire [4:0] row_offset={1'b0,low_row}+(residue>=27);
++    assign row=high_row+row_offset;
++    always @* begin
++        bank=0;lane=0;
++        case(residue)
++            6'd0: begin bank=2'd0;lane=4'd0;end
++            6'd1: begin bank=2'd0;lane=4'd1;end
++            6'd2: begin bank=2'd0;lane=4'd2;end
++            6'd3: begin bank=2'd0;lane=4'd3;end
++            6'd4: begin bank=2'd0;lane=4'd4;end
++            6'd5: begin bank=2'd0;lane=4'd5;end
++            6'd6: begin bank=2'd0;lane=4'd6;end
++            6'd7: begin bank=2'd0;lane=4'd7;end
++            6'd8: begin bank=2'd0;lane=4'd8;end
++            6'd9: begin bank=2'd1;lane=4'd0;end
++            6'd10: begin bank=2'd1;lane=4'd1;end
++            6'd11: begin bank=2'd1;lane=4'd2;end
++            6'd12: begin bank=2'd1;lane=4'd3;end
++            6'd13: begin bank=2'd1;lane=4'd4;end
++            6'd14: begin bank=2'd1;lane=4'd5;end
++            6'd15: begin bank=2'd1;lane=4'd6;end
++            6'd16: begin bank=2'd1;lane=4'd7;end
++            6'd17: begin bank=2'd1;lane=4'd8;end
++            6'd18: begin bank=2'd2;lane=4'd0;end
++            6'd19: begin bank=2'd2;lane=4'd1;end
++            6'd20: begin bank=2'd2;lane=4'd2;end
++            6'd21: begin bank=2'd2;lane=4'd3;end
++            6'd22: begin bank=2'd2;lane=4'd4;end
++            6'd23: begin bank=2'd2;lane=4'd5;end
++            6'd24: begin bank=2'd2;lane=4'd6;end
++            6'd25: begin bank=2'd2;lane=4'd7;end
++            6'd26: begin bank=2'd2;lane=4'd8;end
++            6'd27: begin bank=2'd0;lane=4'd0;end
++            6'd28: begin bank=2'd0;lane=4'd1;end
++            6'd29: begin bank=2'd0;lane=4'd2;end
++            6'd30: begin bank=2'd0;lane=4'd3;end
++            6'd31: begin bank=2'd0;lane=4'd4;end
++            6'd32: begin bank=2'd0;lane=4'd5;end
++            6'd33: begin bank=2'd0;lane=4'd6;end
++            6'd34: begin bank=2'd0;lane=4'd7;end
++            6'd35: begin bank=2'd0;lane=4'd8;end
++            6'd36: begin bank=2'd1;lane=4'd0;end
++            6'd37: begin bank=2'd1;lane=4'd1;end
++            6'd38: begin bank=2'd1;lane=4'd2;end
++            6'd39: begin bank=2'd1;lane=4'd3;end
++            6'd40: begin bank=2'd1;lane=4'd4;end
++            6'd41: begin bank=2'd1;lane=4'd5;end
++            6'd42: begin bank=2'd1;lane=4'd6;end
++            6'd43: begin bank=2'd1;lane=4'd7;end
++            6'd44: begin bank=2'd1;lane=4'd8;end
++            6'd45: begin bank=2'd2;lane=4'd0;end
++            6'd46: begin bank=2'd2;lane=4'd1;end
++            6'd47: begin bank=2'd2;lane=4'd2;end
++            6'd48: begin bank=2'd2;lane=4'd3;end
++            6'd49: begin bank=2'd2;lane=4'd4;end
++            6'd50: begin bank=2'd2;lane=4'd5;end
++            6'd51: begin bank=2'd2;lane=4'd6;end
++            6'd52: begin bank=2'd2;lane=4'd7;end
++            default: begin bank=0;lane=0;end
++        endcase
++    end
++endmodule
++
++// 1728 logical 32-bit words in three 512x36 banks. Adjacent wide words
++// occupy distinct banks: random reads take two clocks, at one word/clock.
++// Writes use read/modify/write and must be separated by at least three clocks.
++module descriptor_ram (
++    input wire clk,reset,
++    input wire [8:0] read_row,write_start_row,
++    input wire [1:0] read_bank,write_start_bank,
++    input wire [3:0] read_lane,write_start_lane,
++    input wire write_enable,
++    input wire [31:0] write_data,
++    output reg [31:0] read_data
++);
++    wire [8:0] row=write_enable ? write_start_row : read_row;
++    wire [1:0] bank=write_enable ? write_start_bank : read_bank;
++    wire [3:0] lane=write_enable ? write_start_lane : read_lane;
++    reg [1:0] bank0,write_bank;
++    reg [8:0] row0,write_row;
++    reg [3:0] lane0;
++    reg pending0,pending1,write_cross;
++    reg [31:0] data0;
++    reg [71:0] merged;
++    wire [35:0] ram_data[0:2];
++    wire [1:0] next_bank0=bank0==2 ? 0 : bank0+1'b1;
++    wire [71:0] pair0={ram_data[next_bank0],ram_data[bank0]};
++    wire [5:0] shift0={lane0,2'b00};
++    wire [71:0] mask0=72'h0000000000ffffffff<<shift0;
++    wire [1:0] next_write_bank=write_bank==2 ? 0 : write_bank+1'b1;
++    always @(posedge clk) begin
++        bank0<=bank;row0<=row;lane0<=lane;
++        data0<=write_data;
++        read_data<=pair0>>shift0;
++        write_bank<=bank0;write_row<=row0;write_cross<=lane0>1;
++        merged<=(pair0 & ~mask0) | ({40'd0,data0}<<shift0);
++        if(reset) begin pending0<=0;pending1<=0;end
++        else begin pending0<=write_enable;pending1<=pending0;end
++    end
++    generate for(genvar b=0;b<3;b=b+1) begin: banks
++        wire [8:0] rd=row+(b<bank ? 9'd1 : 9'd0);
++        wire first=write_bank==b;
++        wire [8:0] wr=write_row+(b<write_bank ? 9'd1 : 9'd0);
++        wire we=!reset && pending1 && (first || (write_cross && next_write_bank==b));
++        wire [35:0] data=first ? merged[35:0] : merged[71:36];
++`ifdef VIBE3D_PACKED_VENDOR_MODEL
++`define PACKED_NATIVE_RAM
++`elsif VERILATOR
++`else
++`define PACKED_NATIVE_RAM
++`endif
++`ifndef PACKED_NATIVE_RAM
++        reg [35:0] memory[0:511];
++        reg [35:0] value;
++        always @(posedge clk) begin
++            value<=memory[rd];
++            if(we) memory[wr]<=data;
++        end
++        assign ram_data[b]=value;
++`else
++        SDPX9B #(.BIT_WIDTH_0(36),.BIT_WIDTH_1(36),.READ_MODE(0)) memory (
++            .CLKA(clk),.CLKB(clk),.CEA(we),.CEB(1'b1),.OCE(1'b0),
++            .RESETA(1'b0),.RESETB(1'b0),.BLKSELA(3'd0),.BLKSELB(3'd0),
++            .ADA({wr,5'b01111}),.ADB({rd,5'd0}),.DI(data),.DO(ram_data[b]));
++`endif
++    end endgenerate
++`undef PACKED_NATIVE_RAM
++    // synthesis translate_off
++    always @(posedge clk) if(!reset) begin
++        if(write_enable && (pending0 || pending1)) $fatal(1,"packed RAM write spacing");
++        if(bank>2 || lane>8) $fatal(1,"packed RAM address mapping");
++    end
++    // synthesis translate_on
++endmodule
+diff --git a/sim/descriptor_ram_test.sv b/sim/descriptor_ram_test.sv
+new file mode 100644
+index 0000000..a194c7a
+--- /dev/null
++++ b/sim/descriptor_ram_test.sv
+@@ -0,0 +1,48 @@
++`timescale 1ns/1ps
++module ram_test;
++`ifndef VERILATOR
++    GSR GSR(.GSRI(1'b1));
++`endif
++    reg clk=0,reset=1,write_enable=0;
++    always #5 clk=~clk;
++    reg [10:0] read_address=0,write_address=0;
++    reg [31:0] write_data=0;
++    wire [31:0] read_data;
++    wire [8:0] read_row,write_start_row;
++    wire [1:0] read_bank,write_start_bank;
++    wire [3:0] read_lane,write_start_lane;
++    descriptor_address_map read_map(.address(read_address),.row(read_row),.bank(read_bank),.lane(read_lane));
++    descriptor_address_map write_map(.address(write_address),.row(write_start_row),.bank(write_start_bank),.lane(write_start_lane));
++    descriptor_ram dut(.clk(clk),.reset(reset),.read_row(read_row),.read_bank(read_bank),.read_lane(read_lane),
++        .write_start_row(write_start_row),.write_start_bank(write_start_bank),.write_start_lane(write_start_lane),
++        .write_enable(write_enable),.write_data(write_data),.read_data(read_data));
++    reg [31:0] expected[0:1727];
++    integer previous=-1,previous2=-1,checks=0;
++    reg verify=0;
++    always @(negedge clk) if(verify) begin
++        if(previous2>=0) begin
++            if(read_data!==expected[previous2])
++                $fatal(1,"read %0d got %08x expected %08x",previous2,read_data,expected[previous2]);
++            checks=checks+1;
++        end
++        previous2=previous;previous=read_address;
++    end
++    task automatic write_word(input integer address,input reg [31:0] value);
++        @(negedge clk);write_address=address;write_data=value;write_enable=1;
++        @(negedge clk);write_enable=0;
++        repeat(1) @(negedge clk);
++        expected[address]=value;
++    endtask
++    initial begin
++        repeat(4) @(negedge clk);reset=0;
++        for(integer i=0;i<1728;i=i+1) write_word(i,$urandom);
++        for(integer i=0;i<2000;i=i+1) write_word($urandom_range(0,1727),$urandom);
++        repeat(3) @(negedge clk);
++        verify=1;
++        for(integer i=0;i<1728;i=i+1) begin @(posedge clk);#1;read_address=i;end
++        for(integer i=0;i<4000;i=i+1) begin @(posedge clk);#1;read_address=$urandom_range(0,1727);end
++        repeat(4) @(posedge clk);
++        $display("PASS %0d full-rate two-clock reads across all 72 descriptor slots",checks);
++        $finish;
++    end
++endmodule
+diff --git a/sim/test_capacity.py b/sim/test_capacity.py
+new file mode 100644
+index 0000000..830058f
+--- /dev/null
++++ b/sim/test_capacity.py
+@@ -0,0 +1,70 @@
++"""Capacity, mask-format transitions and compatibility with 64-slot firmware."""
++from pathlib import Path
++import dataclasses
++import struct
++import sys
++import unittest
++from unittest.mock import Mock
++sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
++from vibe3d import *
++from frame_codec import *
++
++
++def triangles(count):
++    result=[]
++    for i in range(count):
++        x=8+(i%9)*26; y=8+(i//9)*56
++        q=.2+i*.0001
++        result.append(Triangle((Vertex(x,y,q,light=.5),Vertex(x+18,y,q,light=1),
++                                Vertex(x,y+12,q,light=.75)),
++                               texture=None,color=(i*883+31)&65535,gouraud=True,cache_key=i))
++    return result
++
++
++class CapacityTests(unittest.TestCase):
++    def test_capacity_and_masks(self):
++        for count in (0,1,63,64,65,71,72):
++            scene=prepare_scene(triangles(count))
++            groups=5 if count>64 else 4
++            data=bins_image(scene)
++            self.assertEqual(len(data),60*groups*2)
++            self.assertEqual(bool(scene.features&FEATURE_PRIMITIVES_72),count>64)
++            for band in range(60):
++                mask=int.from_bytes(data[band*groups*2:(band+1)*groups*2],'little')
++                self.assertEqual(mask>>count,0)
++            if count>64:
++                self.assertTrue(any(struct.unpack_from('<H',data,2*(5*band+4))[0] for band in range(60)))
++                self.assertGreater(struct.unpack_from('<H',scene.bins[-1])[0],255-4)
++        with self.assertRaises(ValueError): prepare_scene(triangles(73))
++
++    def test_stride_changes_reordering_and_source_71(self):
++        base=None
++        for generation,count in enumerate((64,65,72,72,64,72,0)):
++            ts=triangles(count)
++            if generation==3: ts=ts[::-1]
++            scene=prepare_scene(ts)
++            transfer=prepare_transfer(scene,base,generation)
++            self.assertEqual(transfer.keyframe,base is None or ((count>64)!=(len(base.records)>64)))
++            if generation==3: self.assertEqual(transfer.body[0],71)
++            self.assertEqual(decode_transfer(transfer_payload(transfer),base,generation),
++                             (scene.records,bins_image(scene),0,generation+1))
++            base=scene
++
++    def test_old_firmware_rejected_before_upload(self):
++        c=Client.__new__(Client);c.primitive_limit=64;c._features=1023
++        c.command=Mock()
++        with self.assertRaisesRegex(ValueError,'capacity'): c.present_prepared(prepare_scene(triangles(65)))
++        c.command.assert_not_called()
++
++    def test_large_legacy_upload(self):
++        c=Client.__new__(Client);c.primitive_limit=72;c._features=2047
++        c.transport='legacy';c.capabilities={'baud':BAUD}
++        c.command=Mock(return_value=b'\0'+struct.pack('<HHH',1,65535,65535))
++        scene=prepare_scene(triangles(72))
++        c.present_prepared(scene)
++        packets=[call.args[1] for call in c.command.call_args_list if call.args[0]==WRITE_BINS_WIDE]
++        self.assertEqual(tuple(packets),scene.bins)
++        self.assertTrue(all(len(p)<=256 for p in packets))
++
++
++if __name__=='__main__': unittest.main()
+diff --git a/tools/capacity_fixtures.py b/tools/capacity_fixtures.py
+new file mode 100644
+index 0000000..31fb31e
+--- /dev/null
++++ b/tools/capacity_fixtures.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++"""72-slot UART integration: independent pixels, source 71 and mask strides."""
++import dataclasses
++from pathlib import Path
++import struct
++import sys
++sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'sim'))
++from test_capacity import triangles
++from vibe3d import *
++from frame_codec import *
++import serial_fixtures as reference
++
++
++def main():
++    output=Path('build/capacity');output.mkdir(exist_ok=True)
++    lines=[];generation=0;sequence=0;base=None
++    def command(op,body=b'',status=0,capture='-'):
++        nonlocal sequence
++        packet=encode_packet(op,sequence,body);sequence+=1
++        lines.append(f'{status} {packet.hex()} {capture} -1 {generation}')
++    command(HELLO);command(GET_FEATURES)
++    for count in (64,65,72,72,64,72):
++        ts=triangles(count)
++        if generation==3: ts=ts[::-1]
++        scene=prepare_scene(ts,0x1082)
++        transfer=prepare_transfer(scene,base,generation)
++        generation+=1
++        path=output/f'{generation}.rgb565'
++        reference.raster(pack_triangles(ts),scene.background).astype('<u2').tofile(path)
++        command(FRAME_STREAM,transfer_payload(transfer),capture=str(path));base=scene
++    # A missing primitive 72 and the unused high half of the fifth mask fail.
++    p=bytearray(transfer_payload(prepare_transfer(base,base,generation)))
++    p[8]=72;command(FRAME_STREAM,bytes(p),2)
++    bins=bytearray(bins_image(base));struct.pack_into('<H',bins,8,0x100)
++    packets=tuple(struct.pack('<HB',off//2,len(bins[off:off+252])//2)+bins[off:off+252]
++                  for off in range(0,len(bins),252))
++    malformed=dataclasses.replace(base,bins=packets)
++    command(FRAME_STREAM,transfer_payload(prepare_transfer(malformed,base,generation)),5)
++    # Legacy upload includes an offset above 255 and its three-byte header.
++    ts=triangles(72);scene=prepare_scene(ts,0x1082)
++    command(BEGIN_SCENE,struct.pack('<H',scene.background))
++    for i in range(0,72,2): command(DRAW_PREPARED,b''.join(scene.records[i:i+2]))
++    command(DRAW_PREPARED,scene.records[0],4)
++    command(ABORT_SCENE)
++    command(BEGIN_SCENE,struct.pack('<H',scene.background))
++    for i in range(0,72,2): command(DRAW_PREPARED,b''.join(scene.records[i:i+2]))
++    for p in scene.bins: command(WRITE_BINS_WIDE,p)
++    command(WRITE_BINS_WIDE,struct.pack('<HBH',299,1,struct.unpack_from('<H',bins_image(scene),598)[0]))
++    generation+=1
++    command(PRESENT,capture=str(path))
++    command(GET_STATUS)
++    (output/'scene.commands').write_text('\n'.join(lines)+'\n')
++    print(f'{len(lines)} commands; 64/65/72 slots, reordered source 71, legacy, invalid masks/capacity')
++
++
++if __name__=='__main__': main()

@@ -1,0 +1,44 @@
+{
+  "base_commit": "77d6841c99d78838ccb4a2d414363472290e1190",
+  "decision": "Rejected for production: full-chip setup timing fails at 63 MHz.",
+  "baseline": {
+    "capacity": 64,
+    "logic": 5776,
+    "registers": 4452,
+    "bsram": 26,
+    "dsp": 5.75,
+    "render_fmax_mhz": 63.174,
+    "setup_violations": 0,
+    "mean_check_ms": 0.15695153703703704,
+    "mean_period_ms": 16.6667
+  },
+  "prototype": {
+    "capacity": 72,
+    "logic": 7758,
+    "registers": 4789,
+    "bsram": 26,
+    "dsp": 5.75,
+    "render_fmax_mhz": 50.14,
+    "setup_violations": 316,
+    "worst_setup_slack_ns": -4.071,
+    "mean_check_ms": 0.1771348888888889,
+    "mean_period_ms": 16.6667
+  },
+  "simulation": {
+    "orbit_windows": 9,
+    "steady_state_samples": 54,
+    "render_peak_cycles": 1776,
+    "bounded_lines": 29760,
+    "renderer_cycle_and_overlap_summary_identical": true,
+    "ram_checks": 5730,
+    "passes": [
+      "host suite",
+      "capacity host tests",
+      "stream decoder unit",
+      "native SDPX9B RAM unit",
+      "startup/reset integration",
+      "72-slot UART pixels and legacy uploads",
+      "54 slug orbit timing samples"
+    ]
+  }
+}
