@@ -47,12 +47,13 @@ slug-assets:
 	$(PYTHON) tools/import_slug.py "$(PS1SLUG_SOURCE)"
 slug-host: | build
 	$(PYTHON) sim/test_slug.py > build/slug_host_test.log 2>&1
-build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/atlas.py tools/vibe3d.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
+build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lighting.py tools/atlas.py tools/vibe3d.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
 
 	$(PYTHON) tools/slug_fixtures.py > build/slug-fixtures.log
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
 	$(PYTHON) sim/test_stream.py > build/stream_host_test.log 2>&1
 	$(PYTHON) sim/test_pipeline_profile.py > build/pipeline_profile_test.log 2>&1
 	$(PYTHON) sim/test_host.py > build/host_test.log 2>&1
@@ -76,7 +77,7 @@ clean:
 	rm -rf build impl
 
 .PHONY: stream
-build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) build/render-config | build
+build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/eye_lighting.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) build/render-config | build
 	$(PYTHON) tools/stream_fixtures.py > build/stream-fixtures.log
 stream: host build/stream.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/stream.commands --profile | tee build/stream_test.log
@@ -106,3 +107,8 @@ profile-pipeline: build/serial_obj/Vserial_harness
 	$(PYTHON) tools/profile_pipeline.py generate
 	build/serial_obj/Vserial_harness 1 build/profiling/orbit.commands --profile | tee build/profiling/orbit-rtl.log
 	$(PYTHON) tools/profile_pipeline.py summarize build/profiling/orbit-rtl.log --csv build/profiling/fpga.csv
+
+.PHONY: eyes
+eyes: build/serial_obj/Vserial_harness
+	$(PYTHON) tools/eye_fixtures.py
+	build/serial_obj/Vserial_harness 1 build/eyes/scene.commands --profile | tee build/eyes/rtl-test.log

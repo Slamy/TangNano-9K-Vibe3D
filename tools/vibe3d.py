@@ -561,6 +561,12 @@ class Client:
             raise RuntimeError('indexed atlas requires the updated FPGA bitstream; run make gowin and make program')
         for payload in atlas_packets(indices,palette): self.command(WRITE_TEXTURE,payload)
 
+    def upload_palette(self,start: int,colors: bytes):
+        """Update a contiguous range in the existing shared RGB565 palette."""
+        payload=palette_payload(start,colors)
+        if not self.get_features()&FEATURE_ATLAS: raise RuntimeError('palette updates require indexed-atlas firmware')
+        return self.command(WRITE_TEXTURE,payload)
+
     def get_features(self) -> int:
         if self._features is None:
             try:
@@ -628,6 +634,13 @@ def image_texture(path: str) -> bytes:
     pixels=image.tobytes()
     return b''.join(struct.pack('<H',((r>>3)<<11)|((g>>2)<<5)|(b>>3))
                     for r,g,b in zip(pixels[0::3],pixels[1::3],pixels[2::3]))
+
+
+def palette_payload(start,colors):
+    count=len(colors)//2
+    if len(colors)%2 or not 1<=count<=126 or not 0<=start<=256-count:
+        raise ValueError('palette update needs 1..126 RGB565 colours within 0..255')
+    return struct.pack('<BHB',1,start,count)+colors
 
 
 def atlas_packets(indices: bytes, palette: bytes):

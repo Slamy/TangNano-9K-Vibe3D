@@ -3,7 +3,7 @@
 The host and UART/FPGA simulation were profiled at 640×480, body LOD 44,
 Gouraud shading, the former scale .65 and 3 Mbaud. The demo now defaults to
 scale .60 for scanline headroom; the measurements below describe the earlier
-.65 profile. There was no USB serial device available
+.65 profile with the original baked eye sprite. There was no USB serial device available
 in the profiling session. FPGA stage times below come from RTL clock counts;
 they exclude USB and PC scheduling. They are not measurements of the new code
 running on the user's board.
@@ -36,8 +36,8 @@ compatible with the existing streamed-frame bitstream.
 Use unprofiled runs to measure elapsed time; cProfile adds appreciable overhead:
 
 ```sh
-python3 tools/benchmark_stream.py --frames 1800 --scale .65 --csv build/slug-cpu.csv
-python3 -m cProfile -o build/slug.prof tools/benchmark_stream.py --frames 1800 --scale .65
+python3 tools/benchmark_stream.py --frames 1800 --scale .65 --no-eye-lighting --csv build/slug-cpu.csv
+python3 -m cProfile -o build/slug.prof tools/benchmark_stream.py --frames 1800 --scale .65 --no-eye-lighting
 python3 -m pstats build/slug.prof
 ```
 
@@ -74,7 +74,7 @@ make profile-pipeline
 
 Results are `build/profiling/orbit-rtl.log` and `build/profiling/fpga.csv`.
 The target uses the current default scale. To reproduce the historical .65
-samples, generate commands with `tools/profile_pipeline.py generate --scale .65`
+samples, generate commands with `tools/profile_pipeline.py generate --scale .65 --no-eye-lighting`
 and run the harness command printed by `make -n profile-pipeline`.
 Custom windows can be generated with `tools/profile_pipeline.py generate`;
 `tools/profile_pipeline.py summarize LOG --csv OUTPUT` extracts sample rows.
@@ -107,3 +107,34 @@ with little submission CPU means the serial owner is mostly waiting. Live
 ACK waiting remains combined; the FPGA stage split is available in simulation.
 A native preparation helper can be reconsidered if exposed worker waits become
 significant after these changes.
+
+## Palette-lit sphere eyes
+
+The eye sprite now encodes 24 approximate hemisphere normals with ordered
+dithering. The host transforms the world light into the billboard camera basis
+and updates 24 exclusive RGB565 colours, including a small specular term.
+The normal map and original alpha outline are static. The rest of the atlas is
+remapped losslessly into 230 palette entries, leaving indices 230–253 exclusively
+for eye lighting. Opaque eye shades stay nonzero because RGB565 zero is the
+hardware colour key. No primitives, FPGA arithmetic or block RAM were added.
+
+Updates occur after the corresponding scene ACK, normally during blanking. The
+existing palette is shared and writes take effect immediately; it is not double
+buffered. The default 30 Hz schedule uses animation-time buckets and skips
+unchanged colour blocks. Each update carries 48 colour bytes, a 63-byte complete
+request and an 11-byte ACK. A 30-second/1,800-frame offline orbit produced 896
+updates and averaged 2,373 request bytes per frame including these updates.
+USB/ACK latency must still be measured on the board.
+
+`submit_ms`, byte counts and ACK waiting include eye updates. CSV also records
+`frame_submit_ms` before the palette command, plus `eye_updates`,
+`eye_palette_ms`, `eye_palette_cpu_ms` and `eye_palette_tx_bytes`.
+`--no-eye-lighting` restores the original sprite for comparison;
+`--eye-light-hz 15` reduces update frequency and `0` freezes the initial light.
+
+`make eyes` checks three independent pixel references and a sequence of 60 Hz
+geometry updates with 30 Hz palette changes. The RTL profile's
+`frame_interval_ms` measures commit-to-commit time, including intervening palette
+commands; `total_ms` describes only the individual frame command. The profile
+summarizer uses commit intervals to avoid reporting a fictitious rate above
+60 FPS when palette commands shorten the following frame command's VBlank wait.

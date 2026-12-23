@@ -31,6 +31,10 @@ def main():
     def payload(s,b=...): return transfer_payload(prepare_transfer(s,base if b is ... else b,generation))
     def commit(s,key=False):
         nonlocal generation,base
+        seconds=s_seconds[generation]
+        if slug.eyes is not None:
+            command(WRITE_TEXTURE,palette_payload(slug.eyes.palette_start,slug.eye_palette(seconds)))
+            reference.ATLAS=decode(*slug.atlas(seconds))
         p=payload(s,None if key else base); generation+=1
         capture=f'build/stream_{generation}.rgb565'
         # Reference consumes original projected triangles, never decoded descriptors.

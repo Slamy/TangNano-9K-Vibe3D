@@ -11,10 +11,12 @@ import statistics
 from frame_codec import prepare_transfer, transfer_payload
 from slug_demo import Slug, prepare_frame, DEFAULT_SCALE
 from vibe3d import FRAME_STREAM, GET_FEATURES, WRITE_TEXTURE, atlas_packets, encode_packet
+from vibe3d import palette_payload
+from eye_lighting import EyePaletteUpdates
 
 
-def generate(path, times, frames, fps,scale=DEFAULT_SCALE):
-    slug=Slug();lines=[];sequence=0;generation=0;base=None
+def generate(path, times, frames, fps,scale=DEFAULT_SCALE,eye_lighting=True,eye_hz=30.):
+    slug=Slug(eye_lighting=eye_lighting);lines=[];sequence=0;generation=0;base=None
     def command(op,body=b'',tag='startup'):
         nonlocal sequence
         packet=encode_packet(op,sequence,body)
@@ -22,6 +24,10 @@ def generate(path, times, frames, fps,scale=DEFAULT_SCALE):
         sequence=(sequence+1)&65535
     command(GET_FEATURES)
     for payload in atlas_packets(*slug.atlas()): command(WRITE_TEXTURE,payload)
+    class PalettePort:
+        def upload_palette(self,start,colors): command(WRITE_TEXTURE,palette_payload(start,colors),'eye')
+    port=PalettePort()
+    updates=EyePaletteUpdates(slug.eyes.palette_start,slug.eye_palette(0),eye_hz) if slug.eyes is not None else None
     for window,seconds in enumerate(times):
         # Prime the baseline immediately before each sampled window. Exclude
         # the jump/keyframe from the steady-state statistics.
@@ -31,6 +37,7 @@ def generate(path, times, frames, fps,scale=DEFAULT_SCALE):
             generation=(generation+1)&65535
             command(FRAME_STREAM,transfer_payload(transfer),
                     f'{"warmup" if i<0 else "sample"}:{window}:{seconds+i/fps:.6f}')
+            if updates: updates.apply(port,frame.seconds,frame.eye_palette)
             base=frame.scene
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text('\n'.join(lines)+'\n')
@@ -49,10 +56,14 @@ def read_samples(path):
         if any(key not in row or row[key]<0 for key in required):
             raise ValueError('incomplete timing sample; rebuild the serial harness and run it with --profile')
         row.update(window=int(tag[1]),seconds=float(tag[2]))
+        period=row.get('frame_interval_ms',row['total_ms'])
+        if period<=0: period=row['total_ms']
+        row['period_ms']=period
+        row['preceding_gap_ms']=max(0,period-row['total_ms'])
         # Earliest commit readiness, before waiting for VBlank. Keep UART
         # receive time separate from host write time, which can overlap it.
         row['ready_ms']=row['request_ms']+row['range_ms']+row['admission_ms']
-        row['deadline_slack_ms']=1000/60-row['ready_ms']-row['ack_ms']
+        row['deadline_slack_ms']=1000/60-row['ready_ms']-row['ack_ms']-row['preceding_gap_ms']
         rows.append(row)
     if not rows: raise ValueError(f'no tagged timing samples in {path}; run the harness with --profile')
     return rows
@@ -71,7 +82,7 @@ def summarize(rows,output=None):
         avg=lambda key:statistics.mean(r[key] for r in samples)
         print(f'{samples[0]["seconds"]:7.2f} {avg("bytes"):6.0f} {avg("wire_ms"):8.3f} '
               f'{avg("range_ms"):9.3f} {avg("admission_ms"):13.3f} '
-              f'{avg("present_wait_ms"):10.3f} {avg("ack_ms"):7.3f} {1000/avg("total_ms"):10.2f}')
+              f'{avg("present_wait_ms"):10.3f} {avg("ack_ms"):7.3f} {1000/avg("period_ms"):10.2f}')
 
 
 def main():
@@ -82,13 +93,16 @@ def main():
     g.add_argument('--times',type=float,nargs='+',default=(0,5,10,15,20,22,24,26,28))
     g.add_argument('--frames',type=int,default=6);g.add_argument('--fps',type=float,default=60)
     g.add_argument('--scale',type=float,default=DEFAULT_SCALE)
+    g.add_argument('--eye-lighting',action=argparse.BooleanOptionalAction,default=True)
+    g.add_argument('--eye-light-hz',type=float,default=30.)
     s=sub.add_parser('summarize');s.add_argument('log',type=Path);s.add_argument('--csv',type=Path)
     args=parser.parse_args()
     if args.action=='generate':
         import math
         if args.frames<2 or not math.isfinite(args.fps) or args.fps<=0 or not 0<args.scale<=1.5 or any(not math.isfinite(t) or t<0 for t in args.times):
             parser.error('require at least two frames, positive finite fps, scale in (0,1.5] and nonnegative finite sample times')
-        generate(args.output,args.times,args.frames,args.fps,args.scale)
+        if not math.isfinite(args.eye_light_hz) or args.eye_light_hz<0: parser.error('eye light rate must be finite and nonnegative')
+        generate(args.output,args.times,args.frames,args.fps,args.scale,args.eye_lighting,args.eye_light_hz)
     else: summarize(read_samples(args.log),args.csv)
 
 

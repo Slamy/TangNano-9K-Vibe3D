@@ -14,6 +14,7 @@ import numpy as np
 from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, face_light, Triangle, Vertex, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
 from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
+from eye_lighting import SphereEyes, EyePaletteUpdates
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
@@ -37,7 +38,7 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True):
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
         self.lighting=lighting
@@ -60,6 +61,23 @@ class Slug:
                           np.array(mesh['weights']),np.array(mesh['faces']),
                           np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in mesh['uv']]))
                      for key,mesh in self.model['body'].items()}
+        self._original_atlas=((self.assets/'atlas.bin').read_bytes(),(self.assets/'palette.bin').read_bytes())
+        self.eyes=SphereEyes(*self._original_atlas) if eye_lighting else None
+
+    def camera_basis(self,seconds):
+        azimuth=self.azimuth+seconds*2*math.pi/CAMERA_PERIOD
+        toward=np.array([math.cos(azimuth)*math.cos(self.elevation),math.sin(azimuth)*math.cos(self.elevation),math.sin(self.elevation)])
+        right=np.cross([0,0,1],toward);right/=np.linalg.norm(right)
+        up=np.cross(toward,right)
+        return (right*math.cos(self.roll)+up*math.sin(self.roll),
+                up*math.cos(self.roll)-right*math.sin(self.roll),toward)
+
+    def eye_palette(self,seconds):
+        if self.eyes is None: return b''
+        right,up,toward=self.camera_basis(seconds)
+        light=np.array(self.light_direction_at(seconds))
+        local=(light@right,light@up,light@toward)
+        return self.eyes.shades(local,self.ambient,self.diffuse,self.lighting)
 
     def light_direction_at(self,seconds):
         """Rotate the initial world-space direction about +Z using elapsed time."""
@@ -95,11 +113,7 @@ class Slug:
     def triangles(self,seconds,lod=44,scale=DEFAULT_SCALE):
         # Natural model coordinates: +X is the head, +Z is up. Correct for
         # the 2.5:1 aspect of each render sample in 640x480 output.
-        azimuth=self.azimuth+seconds*2*math.pi/CAMERA_PERIOD; elevation=self.elevation
-        toward=np.array([math.cos(azimuth)*math.cos(elevation),math.sin(azimuth)*math.cos(elevation),math.sin(elevation)])
-        right=np.cross([0,0,1],toward); right/=np.linalg.norm(right)
-        up=np.cross(toward,right)
-        right,up=right*math.cos(self.roll)+up*math.sin(self.roll),up*math.cos(self.roll)-right*math.sin(self.roll)
+        right,up,toward=self.camera_basis(seconds)
         center=np.array([-5.3,0,1.25]); distance=24.
         focal=1000.*scale
         stretch=math.sin(seconds*2*math.pi/(256/59.94006))
@@ -220,13 +234,13 @@ class Slug:
         if len(triangles)>64: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
         return triangles
 
-    def atlas(self):
-        return (self.assets/'atlas.bin').read_bytes(),(self.assets/'palette.bin').read_bytes()
+    def atlas(self,seconds=0.):
+        return self.eyes.atlas(self.eye_palette(seconds)) if self.eyes is not None else self._original_atlas
 
     def preview(self,path,seconds=0,lod=44,scale=DEFAULT_SCALE):
         import serial_fixtures as reference
         from vibe3d import pack_triangles
-        reference.ATLAS=decode_atlas(*self.atlas())
+        reference.ATLAS=decode_atlas(*self.atlas(seconds))
         from PIL import Image
         pixels=reference.raster(pack_triangles(self.triangles(seconds,lod,scale)),BACKGROUND)
         rgb=np.stack((((pixels>>11)&31)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=2).astype('uint8')
@@ -243,11 +257,13 @@ class PreparedFrame:
     cpu_ms: float = 0.
     geometry_ms: float = 0.
     patch_ms: float = 0.
+    eye_palette: bytes = b''
 
 
 def prepare_frame(slug, seconds, lod, scale, base=None, generation=None):
     started=time.perf_counter(); cpu=time.process_time()
     triangles=slug.triangles(seconds,lod,scale)
+    eye_palette=slug.eye_palette(seconds)
     geometry_ms=(time.perf_counter()-started)*1000
     scene=prepare_scene(triangles,BACKGROUND)
     transfer=None; patch_ms=0.
@@ -257,7 +273,7 @@ def prepare_frame(slug, seconds, lod, scale, base=None, generation=None):
         transfer=prepare_transfer(scene,base,generation)
         patch_ms=(time.perf_counter()-patch_started)*1000
     return PreparedFrame(scene,(time.perf_counter()-started)*1000,seconds,transfer,
-                         (time.process_time()-cpu)*1000,geometry_ms,patch_ms)
+                         (time.process_time()-cpu)*1000,geometry_ms,patch_ms,eye_palette)
 
 
 def _init_prepare_worker(slug):
@@ -269,6 +285,24 @@ def _prepare_process_frame(seconds,lod,scale,base,generation):
     return prepare_frame(_worker_slug,seconds,lod,scale,base,generation)
 
 
+def update_eye_lighting(client,updater,frame):
+    """Apply after the scene ACK, and include the extra command in profiling."""
+    profile=dict(client.last_profile)
+    profile.update(frame_submit_ms=profile['submit_ms'],eye_updates=0,eye_palette_ms=0.,eye_palette_cpu_ms=0.,eye_palette_tx_bytes=0)
+    started=time.perf_counter();cpu=time.thread_time()
+    updated=updater is not None and updater.apply(client,frame.seconds,frame.eye_palette)
+    elapsed=(time.perf_counter()-started)*1000;cpu_ms=(time.thread_time()-cpu)*1000
+    if updated:
+        profile.update(eye_updates=1,eye_palette_ms=elapsed,eye_palette_cpu_ms=cpu_ms,
+                       eye_palette_tx_bytes=client._command_profile['tx_bytes'])
+        for key in ('tx_bytes','rx_bytes','retries','write_ms','ack_wait_ms','packet_ms','command_cpu_ms','read_calls'):
+            profile[key]=profile.get(key,0)+client._command_profile.get(key,0)
+    profile['submit_ms']+=elapsed
+    profile['submit_cpu_ms']=profile.get('submit_cpu_ms',0)+cpu_ms
+    profile['wire_min_ms']=profile.get('tx_bytes',0)*10000/client.capabilities['baud']
+    client.last_profile=profile
+
+
 def print_profile(samples):
     def average(key): return sum(p.get(key,0) for p in samples)/len(samples)
     print('Timing averages (ms): '
@@ -278,6 +312,7 @@ def print_profile(samples):
           f'submit {average("submit_ms"):.2f} (CPU {average("submit_cpu_ms"):.2f}); request wire {average("wire_min_ms"):.2f}; '
           f'write {average("write_ms"):.2f}; ACK wait {average("ack_wait_ms"):.2f}; '
           f'TX {average("tx_bytes"):.0f} B; RX {average("rx_bytes"):.0f} B; retries {average("retries"):.2f}; '
+          f'eye palette {average("eye_palette_ms"):.2f} ({average("eye_updates"):.2f} updates/frame); '
           f'pacing {average("pacing_ms"):.2f} (overshoot {average("pacing_overshoot_ms"):.2f}); '
           f'transport {samples[-1].get("transport","legacy")}')
     if samples[-1].get('transport')=='legacy':
@@ -294,6 +329,7 @@ PROFILE_COLUMNS=('seconds','scene_seconds','generation','cycles','lod','transpor
                  'prepare_ms','prepare_cpu_ms','geometry_ms','pack_ms','patch_ms','prepare_wait_ms',
                  'submit_ms','submit_cpu_ms','packet_ms','command_cpu_ms','read_calls',
                  'write_ms','ack_wait_ms','wire_min_ms','tx_bytes','rx_bytes','retries',
+                 'frame_submit_ms','eye_updates','eye_palette_ms','eye_palette_cpu_ms','eye_palette_tx_bytes',
                  'pacing_requested_ms','pacing_ms','pacing_overshoot_ms','loop_ms','loop_cpu_ms')
 
 
@@ -312,6 +348,8 @@ def main(argv=None):
     parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='ambient/diffuse lighting on body and ground (default on)')
     parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='initial world-space direction toward the light; +X head, +Z up')
     parser.add_argument('--light-speed',type=float,default=-2.,help='light orbit speed relative to camera: -2 opposite at twice speed (default), 0 stationary')
+    parser.add_argument('--eye-lighting',action=argparse.BooleanOptionalAction,default=True,help='palette-lit sphere eye sprites (default on); disable for the original baked sprite')
+    parser.add_argument('--eye-light-hz',type=float,default=30.,help='eye palette update rate; 0 freezes the initial eye light (default 30 Hz)')
     parser.add_argument('--ambient',type=float,default=.25,help='ambient light strength (default .25)')
     parser.add_argument('--diffuse',type=float,default=.75,help='directional light strength (default .75)')
     parser.add_argument('--transport',choices=('auto','stream','legacy'),default='auto',help='frame transfer protocol (default auto)')
@@ -323,8 +361,9 @@ def main(argv=None):
     if not math.isfinite(args.fps) or args.fps<=0 or not 0<args.scale<=1.5 or not math.isfinite(args.duration) or args.duration<0:
         parser.error('require finite positive fps, scale in (0,1.5], finite duration >=0')
     if args.profile_csv: args.profile=True
+    if not math.isfinite(args.eye_light_hz) or args.eye_light_hz<0: parser.error('eye light update rate must be finite and nonnegative')
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed)
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting)
     except ValueError as error:
         parser.error(str(error))
     slug.appendage_lod=args.appendage_lod
@@ -346,6 +385,7 @@ def main(argv=None):
             raise RuntimeError('UV wrapping requires the new FPGA bitstream; rebuild/program or use --floor-repeat 0')
         print('Connected:',client.capabilities,'transport:',client.transport_name)
         client.upload_atlas(*slug.atlas())
+        eye_updates=EyePaletteUpdates(slug.eyes.palette_start,slug.eye_palette(0),args.eye_light_hz) if slug.eyes is not None else None
         initial_status=client.status(); initial_errors=initial_status['protocol_errors']
         stream=client.transport_name=='stream'
         ack_paced=uses_ack_pacing(args.fps,stream,args.pacing)
@@ -386,6 +426,7 @@ def main(argv=None):
                         continue
                     if stream and result['generation']!=expected_generation and pending is not None:
                         pending.cancel(); pending=None
+                    update_eye_lighting(client,eye_updates,frame)
                     delay=0. if ack_paced else max(0,period-(time.monotonic()-tick))
                     pacing_started=time.perf_counter()
                     if not ack_paced: time.sleep(delay)

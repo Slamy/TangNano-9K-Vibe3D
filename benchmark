@@ -1,0 +1,65 @@
+Connected: {'width': 640, 'height': 480, 'baud': 3000000, 'line_limit': 1800, 'line_clocks': 2000} transport: stream
+Pacing: VBlank ACK
+55.2 scene updates/s; 1526/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.91 (CPU 6.88, geometry 3.24, pack 2.65, patch 1.00, exposed wait 1.28); submit 16.73 (CPU 0.33); request wire 7.71; write 3.58; ACK wait 13.07; TX 2314 B; RX 23 B; retries 0.00; eye palette 0.31 (0.51 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1352/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 7.28 (CPU 7.23, geometry 3.64, pack 2.68, patch 0.95, exposed wait 0.06); submit 16.57 (CPU 0.38); request wire 7.23; write 3.34; ACK wait 13.14; TX 2168 B; RX 23 B; retries 0.00; eye palette 0.32 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1355/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.52 (CPU 4.52, geometry 2.22, pack 1.71, patch 0.59, exposed wait 0.03); submit 16.61 (CPU 0.25); request wire 7.00; write 3.16; ACK wait 13.39; TX 2099 B; RX 22 B; retries 0.00; eye palette 0.35 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1234/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.65 (CPU 4.65, geometry 2.31, pack 1.74, patch 0.59, exposed wait 0.03); submit 16.61 (CPU 0.26); request wire 7.05; write 3.23; ACK wait 13.31; TX 2115 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1183/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.10 (CPU 5.10, geometry 2.46, pack 1.96, patch 0.67, exposed wait 0.03); submit 16.61 (CPU 0.27); request wire 7.86; write 3.55; ACK wait 12.99; TX 2358 B; RX 22 B; retries 0.00; eye palette 0.33 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1253/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.61 (CPU 4.61, geometry 2.28, pack 1.74, patch 0.58, exposed wait 0.03); submit 16.60 (CPU 0.24); request wire 6.79; write 3.08; ACK wait 13.46; TX 2038 B; RX 22 B; retries 0.00; eye palette 0.32 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1363/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.73 (CPU 4.73, geometry 2.32, pack 1.80, patch 0.61, exposed wait 0.03); submit 16.61 (CPU 0.26); request wire 7.27; write 3.29; ACK wait 13.25; TX 2182 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1335/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.75 (CPU 4.75, geometry 2.34, pack 1.80, patch 0.61, exposed wait 0.03); submit 16.60 (CPU 0.27); request wire 7.19; write 3.24; ACK wait 13.30; TX 2157 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1546/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.85 (CPU 6.85, geometry 3.37, pack 2.57, patch 0.90, exposed wait 0.04); submit 16.59 (CPU 0.33); request wire 7.28; write 3.28; ACK wait 13.25; TX 2184 B; RX 22 B; retries 0.00; eye palette 0.32 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1643/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.49 (CPU 5.49, geometry 2.47, pack 2.26, patch 0.76, exposed wait 0.03); submit 16.61 (CPU 0.26); request wire 8.54; write 3.85; ACK wait 12.71; TX 2562 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1550/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.57 (CPU 5.57, geometry 2.57, pack 2.24, patch 0.75, exposed wait 0.03); submit 16.61 (CPU 0.28); request wire 8.91; write 4.00; ACK wait 12.54; TX 2672 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+58.0 scene updates/s; 1666/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.77 (CPU 5.77, geometry 2.55, pack 2.43, patch 0.78, exposed wait 0.03); submit 17.18 (CPU 0.26); request wire 9.17; write 4.09; ACK wait 13.04; TX 2751 B; RX 23 B; retries 0.00; eye palette 0.34 (0.51 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+41.2 scene updates/s; 1497/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.09 (CPU 5.09, geometry 2.35, pack 2.00, patch 0.73, exposed wait 0.03); submit 24.24 (CPU 0.27); request wire 9.58; write 4.31; ACK wait 19.84; TX 2874 B; RX 25 B; retries 0.00; eye palette 0.46 (0.71 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+44.1 scene updates/s; 1648/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 5.10 (CPU 5.10, geometry 2.36, pack 2.01, patch 0.73, exposed wait 0.03); submit 22.60 (CPU 0.27); request wire 9.52; write 4.24; ACK wait 18.29; TX 2855 B; RX 25 B; retries 0.00; eye palette 0.47 (0.70 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1533/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.74 (CPU 4.74, geometry 2.25, pack 1.82, patch 0.66, exposed wait 0.03); submit 16.62 (CPU 0.23); request wire 8.00; write 3.59; ACK wait 12.95; TX 2399 B; RX 22 B; retries 0.00; eye palette 0.32 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1534/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.67 (CPU 4.67, geometry 2.28, pack 1.77, patch 0.62, exposed wait 0.03); submit 16.61 (CPU 0.25); request wire 7.85; write 3.48; ACK wait 13.08; TX 2356 B; RX 22 B; retries 0.00; eye palette 0.35 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1361/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.56 (CPU 4.56, geometry 2.25, pack 1.71, patch 0.59, exposed wait 0.03); submit 16.61 (CPU 0.25); request wire 6.95; write 3.07; ACK wait 13.49; TX 2084 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1348/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.71 (CPU 4.71, geometry 2.31, pack 1.77, patch 0.61, exposed wait 0.03); submit 16.60 (CPU 0.26); request wire 7.08; write 3.21; ACK wait 13.35; TX 2124 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1275/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 4.52 (CPU 4.52, geometry 2.21, pack 1.72, patch 0.59, exposed wait 0.03); submit 16.61 (CPU 0.23); request wire 7.41; write 3.34; ACK wait 13.23; TX 2224 B; RX 22 B; retries 0.00; eye palette 0.32 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+60.0 scene updates/s; 1254/2000 clocks; body LOD 44; HDMI 60 Hz
+Timing averages (ms): prepare 6.76 (CPU 6.76, geometry 2.70, pack 2.87, patch 1.19, exposed wait 0.03); submit 16.61 (CPU 0.26); request wire 7.63; write 3.47; ACK wait 13.09; TX 2290 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Protocol errors since start: 0
+Timing averages (ms): prepare 9.05 (CPU 9.05, geometry 3.26, pack 3.92, patch 1.85, exposed wait 0.03); submit 16.61 (CPU 0.26); request wire 7.40; write 3.35; ACK wait 13.20; TX 2220 B; RX 22 B; retries 0.00; eye palette 0.34 (0.50 updates/frame); pacing 0.00 (overshoot 0.00); transport stream
+Final status: {'generation': 19391, 'flags': 1, 'staged_triangles': 36, 'predicted_max': 1233, 'busiest_line': 325, 'measured_max': 1730, 'deadline_error': False, 'protocol_errors': 456}
+Protocol errors during run: 0

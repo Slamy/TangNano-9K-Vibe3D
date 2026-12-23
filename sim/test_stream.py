@@ -134,6 +134,7 @@ class StreamTests(unittest.TestCase):
             remote=worker.submit(_prepare_process_frame,.25,44,.65,None,3).result(timeout=15)
         self.assertEqual(remote.scene.records,local.scene.records)
         self.assertEqual(remote.transfer.body,local.transfer.body)
+        self.assertEqual(remote.eye_palette,local.eye_palette)
         self.assertGreater(remote.cpu_ms,0)
 
     def test_ack_pacing_and_csv_in_demo_loop(self):

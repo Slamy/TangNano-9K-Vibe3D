@@ -95,6 +95,9 @@ def main():
     selected += [(seconds,.30) for seconds in (0,worst[1],4.2,4.34)]
 
     for i,(seconds,scale) in enumerate(selected):
+        if slug.eyes is not None:
+            command(WRITE_TEXTURE,palette_payload(slug.eyes.palette_start,slug.eye_palette(seconds)))
+            reference.ATLAS=decode(*slug.atlas(seconds))
         records=pack_triangles(slug.triangles(seconds,scale=scale))
         command(BEGIN_SCENE,struct.pack('<H',BACKGROUND))
         for start in range(0,len(records),5): command(DRAW_TRIANGLES,b''.join(records[start:start+5]))

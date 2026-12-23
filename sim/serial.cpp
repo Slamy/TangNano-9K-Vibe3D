@@ -47,6 +47,7 @@ int main(int argc,char** argv) {
     bool profile_commands=argc>3 && std::string(argv[3])=="--profile";
     bool profile_active=false,old_request_ready=false;
     uint64_t request_tick=0,validation_tick=0,wait_tick=0,commit_tick=0,reply_tick=0;
+    uint64_t previous_stream_commit=0;
     auto step=[&]() {
         bool render=!freeze_render && time%6>=3,pixel=(time+phase)%15>=7;
         dut.render_clk=render; dut.pixel_clk=pixel; dut.eval(); time++;
@@ -126,6 +127,7 @@ int main(int argc,char** argv) {
         received.clear();
         if(hex=="delay") { clocks(expected_count);continue; }
         if(hex=="reset") {
+            previous_stream_commit=0;
             dut.reset_render=1;dut.reset_pixel=1;dut.uart_rx=1;clocks(10);
             dut.reset_render=0;dut.reset_pixel=0;rx_phase=-1;clocks(10);
             require(dut.generation==0,"reset did not clear stream generation");
@@ -186,8 +188,10 @@ int main(int argc,char** argv) {
                      <<" present_wait_ms="<<interval(wait_tick,commit_tick)
                      <<" ack_ms="<<interval(commit_tick,time)
                      <<" ack_encode_tx_ms="<<interval(reply_tick,time)
+                     <<" frame_interval_ms="<<interval(previous_stream_commit,commit_tick)
                      <<" tag="<<profile_tag<<std::endl;
         }
+        if(request[1]==0x16 && commit_tick) previous_stream_commit=commit_tick;
         if(capture!="-" && raw[6]==0) {
             unsigned previous_frames=frame_count,expected_generation=dut.generation;
             while(frame_count<previous_frames+1 || latest_generation!=expected_generation) step();
