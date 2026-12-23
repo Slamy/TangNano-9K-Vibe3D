@@ -100,14 +100,10 @@ module top #(parameter UART_BAUD=3000000) (
         .RESETN(locked && reset_n),
         .CALIB (1'b1)
     );
-    (* async_reg="true" *) reg [2:0] rf, rp;
-    wire reset_async = !reset_n || !locked || !render_locked;
-    always @(posedge render_clk or posedge reset_async)
-        if (reset_async) rf <= 3'b111;
-        else rf <= {rf[1:0], 1'b0};
-    always @(posedge pixel_clk or posedge reset_async)
-        if (reset_async) rp <= 3'b111;
-        else rp <= {rp[1:0], 1'b0};
+    wire reset_render,reset_pixel,reset_serializer;
+    reset_control startup (.reference_clk(clk),.render_clk(render_clk),.pixel_clk(pixel_clk),
+        .reset_n(reset_n),.video_locked(locked),.render_locked(render_locked),
+        .reset_render(reset_render),.reset_pixel(reset_pixel),.reset_serializer(reset_serializer));
     wire [7:0] r, g, b;
     wire de, hs, vs, ready, error;
     wire [9:0] video_x, video_y;
@@ -115,8 +111,8 @@ module top #(parameter UART_BAUD=3000000) (
         .uart_rx(uart_rx), .uart_tx(uart_tx),
         .render_clk(render_clk),
         .pixel_clk(pixel_clk),
-        .reset_render(rf[2]),
-        .reset_pixel(rp[2]),
+        .reset_render(reset_render),
+        .reset_pixel(reset_pixel),
         .red(r),
         .green(g),
         .blue(b),
@@ -134,7 +130,7 @@ module top #(parameter UART_BAUD=3000000) (
     wire [9:0] words[0:3];
     hdmi_tx tx (
         .clk(pixel_clk),
-        .reset(rp[2]),
+        .reset(reset_pixel),
         .de(de),
         .red(r),
         .green(g),
@@ -169,7 +165,7 @@ module top #(parameter UART_BAUD=3000000) (
                 .D9(words[c][9]),
                 .PCLK(pixel_clk),
                 .FCLK(fast_clk),
-                .RESET(rp[2])
+                .RESET(reset_serializer)
             );
             ELVDS_OBUF differential (
                 .I (serial),
@@ -180,7 +176,7 @@ module top #(parameter UART_BAUD=3000000) (
     endgenerate
     reg [23:0] heartbeat;
     always @(posedge pixel_clk)
-        if (rp[2]) heartbeat <= 0;
+        if (reset_pixel) heartbeat <= 0;
         else heartbeat <= heartbeat + 1'b1;
     assign led_n = {3'b111, ~heartbeat[23], ~error, ~ready};
 endmodule

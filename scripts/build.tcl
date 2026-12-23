@@ -10,7 +10,7 @@ set_option -timing_driven 1
 set_option -place_option 2
 set_option -route_option 2
 # tools/check_timing.py consumes the text report, not the default HTML report.
-foreach source {edge_estimate frame_stream fragments renderer uart serial_link scene video_core tmds_encoder hdmi_tx top} {
+foreach source {edge_estimate frame_stream fragments renderer uart serial_link scene video_core tmds_encoder hdmi_tx reset_control top} {
     add_file -type verilog "rtl/${source}.sv"
 }
 add_file -type cst constraints/tangnano9k.cst

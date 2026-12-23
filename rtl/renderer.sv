@@ -66,7 +66,14 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [4:0] fetch_tag1,fetch_tag2,fetch_tag3;
     localparam PF_IDLE=0, PF_SCAN=1, PF_READ=2, PF_READY=3,PF_BIN_WAIT=4,PF_BIN_CAPTURE=5,PF_BIN_SETTLE=6;
     reg [2:0] fetch_state;
-    wire cutoff=!BUDGET_ONLY && busy && cycles>=`VIBE3D_LINE_ISSUE_LIMIT;
+    // Register the deadline one count ahead. It fans out into the descriptor
+    // buffer enables; a combinational counter comparison there limits timing.
+    reg deadline_reached;
+    always @(posedge clk) begin
+        if(reset || !busy) deadline_reached<=0;
+        else if(!BUDGET_ONLY && cycles==`VIBE3D_LINE_ISSUE_LIMIT-1) deadline_reached<=1;
+    end
+    wire cutoff=!BUDGET_ONLY && busy && deadline_reached;
     wire take_descriptor=state[2] && fetch_state==PF_READY;
     assign descriptor_read=fetch_state==PF_READ && fetch_issuing;
     assign bin_read=state[22] || state[23] || state[24] || fetch_state==PF_BIN_WAIT || fetch_state==PF_BIN_SETTLE || fetch_state==PF_BIN_CAPTURE;

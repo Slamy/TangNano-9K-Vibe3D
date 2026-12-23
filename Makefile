@@ -9,7 +9,7 @@ JOBS ?= 4
 GOWIN_HOME ?= /opt/GOWIN/IDE
 CORE = rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
 VIDEO = $(CORE) rtl/video_core.sv
-RTL = $(VIDEO) rtl/tmds_encoder.sv rtl/hdmi_tx.sv rtl/top.sv
+RTL = $(VIDEO) rtl/tmds_encoder.sv rtl/hdmi_tx.sv rtl/reset_control.sv rtl/top.sv
 ASSETS = assets/atlas.hex assets/palette.hex $(addprefix assets/atlas_,$(addsuffix .hex,0 1 2 3 4)) assets/sine.hex assets/reciprocal.hex assets/texture.hex assets/textures.hex assets/texture_0.hex assets/texture_1.hex assets/texture_2.hex
 VFLAGS = --assert -Wno-WIDTH
 
@@ -53,6 +53,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lightin
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_startup_probe.py > build/startup_probe_test.log 2>&1
 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
 	$(PYTHON) sim/test_stream.py > build/stream_host_test.log 2>&1
 	$(PYTHON) sim/test_pipeline_profile.py > build/pipeline_profile_test.log 2>&1
@@ -72,9 +73,16 @@ gowin: $(ASSETS)
 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
 program:
 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
-test: units serializer hdmi host slug-host serial stream stream-unit dsp-unit cutoff lint
+test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit cutoff lint
 clean:
 	rm -rf build impl
+
+.PHONY: startup
+build/startup_obj/Vstartup: Makefile build/render-config rtl/render_config.svh rtl/reset_control.sv $(VIDEO) sim/startup.sv $(ASSETS) | build
+	$(VERILATOR) --binary --timing -j $(JOBS) $(VFLAGS) --top-module startup --Mdir build/startup_obj rtl/reset_control.sv $(VIDEO) sim/startup.sv > build/startup_compile.log 2>&1
+startup: build/startup_obj/Vstartup
+	$(PYTHON) tools/startup_fixtures.py
+	$< | tee build/startup_test.log
 
 .PHONY: cutoff
 cutoff: build/serial_obj/Vserial_harness

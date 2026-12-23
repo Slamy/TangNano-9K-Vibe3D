@@ -11,6 +11,60 @@ from vibe3d import *
 from serial_demo import cube, clip_polygon
 
 class ProtocolTests(unittest.TestCase):
+    def test_client_initializes_bridge_framing_before_first_hello(self):
+        class Port:
+            port='test'
+            def __init__(self):
+                # The OS reports 8N1 while hardware framing is still stale.
+                self._stopbits=1;self.ready=False;self.data=bytearray()
+                self.formats=[];self.opened=0;self.closed=0
+            @property
+            def stopbits(self): return self._stopbits
+            @stopbits.setter
+            def stopbits(self,value):
+                changed=value!=self._stopbits;self._stopbits=value
+                self.formats.append(value)
+                if changed and value==1: self.ready=True
+            @property
+            def in_waiting(self): return len(self.data)
+            def reset_input_buffer(self): self.data.clear()
+            def open(self): self.opened+=1
+            def close(self): self.closed+=1
+            def write(self,packet):
+                if packet!=b'\0' and self.ready:
+                    op,seq,body=decode_packet(packet[1:])
+                    hello=bytes((0,1,64,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
+                    self.data.extend(encode_packet(op|128,seq,hello))
+                return len(packet)
+            def read(self,n):
+                data=bytes(self.data[:n]);del self.data[:n];return data
+        port=Port()
+        with patch.dict(sys.modules,{'serial':Mock(Serial=Mock(return_value=port))}):
+            with Client('test',timeout=.01,retries=1) as client:
+                self.assertEqual(client.sequence,1)
+                self.assertEqual(client._command_profile['retries'],0)
+        self.assertEqual(port.formats,[2,1])
+        self.assertEqual(port.opened,0)
+        self.assertEqual(port.closed,1)
+    def test_startup_hello_reopens_once_after_timeout(self):
+        hello=bytes((0,1,64,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
+        serial_port=Mock()
+        with patch.dict(sys.modules,{'serial':Mock(Serial=Mock(return_value=serial_port))}):
+            with patch.object(Client,'command',side_effect=(TimeoutError('first open'),hello)) as command:
+                with Client('test') as client:
+                    self.assertEqual(client.capabilities['line_limit'],1960)
+                self.assertEqual(command.call_args_list,[unittest.mock.call(HELLO)]*2)
+        serial_port.open.assert_called_once()
+        self.assertEqual(serial_port.close.call_count,2)
+        self.assertEqual(serial_port.reset_input_buffer.call_count,2)
+        # A disconnected device still fails after one bounded reconnect.
+        serial_port=Mock()
+        with patch.dict(sys.modules,{'serial':Mock(Serial=Mock(return_value=serial_port))}):
+            with patch.object(Client,'command',side_effect=TimeoutError('offline')) as command:
+                with self.assertRaisesRegex(TimeoutError,'offline'): Client('test')
+                self.assertEqual(command.call_count,2)
+        serial_port.open.assert_called_once()
+        self.assertEqual(serial_port.close.call_count,2)
     def test_clipping_is_separate_from_deadline_failure(self):
         client=Client.__new__(Client)
         for fault in range(4):

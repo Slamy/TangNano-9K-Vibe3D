@@ -421,6 +421,15 @@ def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedSce
     return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(t.cache_key for t in triangles))
 
 
+def initialize_serial_framing(port):
+    """Force a bridge data-format request after its baud has been configured."""
+    # Sipeed's FTDI-compatible bridge can retain stale framing after JTAG
+    # while Linux already reports 8N1. The temporary change forces SET_DATA;
+    # no bytes are transmitted with the temporary two-stop format.
+    port.stopbits=2
+    port.stopbits=1
+
+
 class Client:
     def __init__(self, port: str | None = None, baud: int = BAUD, timeout: float = 2., retries: int = 3, transport: str = "auto"):
         if transport not in ("auto","stream","legacy"): raise ValueError("invalid transport")
@@ -437,10 +446,20 @@ class Client:
         self.serial = serial.Serial(port, baud, timeout=0.05, write_timeout=timeout)
         self.timeout, self.retries, self.sequence = timeout, retries, 0
         self._features = None
-        self.serial.reset_input_buffer()
-        self.serial.write(b'\0')
         try:
-            info = self.command(HELLO)
+            # Keep one bounded reconnect for other startup failures. The
+            # first open must initialize framing before any HELLO is sent.
+            for attempt in range(2):
+                initialize_serial_framing(self.serial)
+                self.serial.reset_input_buffer()
+                self.serial.write(b'\0')
+                try:
+                    info = self.command(HELLO)
+                    break
+                except TimeoutError:
+                    if attempt: raise
+                    self.serial.close()
+                    self.serial.open()
             # Legacy firmware reports three slots; allow HELLO so feature
             # negotiation can explain the required atlas firmware update.
             if len(info) != 16 or info[1:3] != bytes([1,64]) or info[3] not in (1,3):
