@@ -141,8 +141,8 @@ def main():
            'textures/texture_leopardslug_8bpp.png','textures/billboard_eye_4bpp.png']
     (out/'SOURCE.md').write_text('# PS1Slug showcase assets\n\nConverted from the user’s PS1Slug project. Original artwork remains the property of its author.\n'
         'Body: 44/32/24/20/16/12 triangle LODs, original skin weights and corner UVs; static diffuse lighting baked into the 64×64 texture. '
-        'Eye: original palette index zero made transparent, scaled to 64×64. Stalk and pupil: original PLY meshes; runtime reduces radial segments for medium LODs. For LODs 20 and below, stalks use two-triangle ribbons and each pupil uses two noncoplanar faces forming a raised ridge. '
-        'Palette: generated grayscale and a keyed pupil mask for the coarse folded mesh. No game code, audio or disc image included.\n\nRebuild: `make slug-assets PS1SLUG_SOURCE=/path/to/PS1Slug`\n\nSource SHA-256:\n\n'+''.join(f'- `{name}`: `{hashlib.sha256((source/name).read_bytes()).hexdigest()}`\n' for name in files))
+        'Eye: original palette index zero made transparent, scaled to 64×64. Stalk and pupil: original PLY meshes; runtime reduces radial segments for medium LODs. For LODs 20 and below, stalks use two-triangle ribbons and each pupil uses a six-sided, four-triangle raised ridge. All stalks and pupils use solid materials; stalk lighting is calculated on the host and pupils are opaque black. '
+        'Palette: legacy grayscale/pupil-mask data is retained in the converted asset; the runtime uses this texture slot only for its generated grass region. No game code, audio or disc image included.\n\nRebuild: `make slug-assets PS1SLUG_SOURCE=/path/to/PS1Slug`\n\nSource SHA-256:\n\n'+''.join(f'- `{name}`: `{hashlib.sha256((source/name).read_bytes()).hexdigest()}`\n' for name in files))
     print(f'Converted slug assets to {out}')
 
 if __name__=='__main__': main()

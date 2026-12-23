@@ -132,6 +132,8 @@ int main(int argc,char** argv) {
         require(raw[1]==(request[1]|0x80) && raw[2]==request[2] && raw[3]==request[3],"response sequence/opcode mismatch");
         require(raw[6]==expected,"wrong status command "+std::to_string(command_number)+": got "+std::to_string(raw[6])+" expected "+std::to_string(expected));
         if(expected_count>=0) require(raw[1]==0x82 && raw[10]==expected_count,"replayed draw changed triangle count");
+        if(profile_commands && raw[1]==0x92 && raw[6]==0)
+            std::cout<<"ACCEPT clocks="<<(raw[9]+256*raw[10])<<" line="<<(raw[11]+256*raw[12])<<std::endl;
         if(profile_commands && raw[1]==0x92 && raw[6]==6)
             std::cout<<"REJECT clocks="<<(raw[7]+256*raw[8])<<" line="<<(raw[9]+256*raw[10])<<std::endl;
         if(raw[1]==0x92 && expected==0) require(raw[9]+256*raw[10]<1800,"accepted over-budget scene");

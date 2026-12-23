@@ -10,13 +10,11 @@ import struct
 import time
 import numpy as np
 from PIL import Image
-from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, Triangle, Vertex, image_texture, PreparedScene, prepare_scene
+from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, face_light, Triangle, Vertex, image_texture, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
-# Sample well inside the grayscale region, away from grass at rows 32..47.
-GRAYSCALE_V=56.5/64
 
 
 def rotation(axis,angle):
@@ -72,7 +70,7 @@ class Slug:
         def camera(points):
             relative=np.array(points)*deform-center
             return np.column_stack((relative@right,relative@up,distance-relative@toward))
-        def emit(points,uv,texture=0,key=False,cull=True):
+        def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.):
             p=camera(points)
             if cull:
                 a,b=p[1]-p[0],p[2]-p[0]
@@ -84,7 +82,7 @@ class Slug:
                 if polygon: polygon=clip_polygon(polygon,d)
             for i in range(1,len(polygon)-1):
                 vertices=tuple(Vertex(x,y,q,uq/q,vq/q) for x,y,q,uq,vq in (polygon[0],polygon[i],polygon[i+1]))
-                triangles.append(Triangle(vertices,texture,key))
+                triangles.append(Triangle(vertices,texture,key,color=color,light=light))
         ground=np.array([[-14,-9,0],[4,-9,0],[4,9,0],[-14,9,0]],dtype=float)/deform
         ground_uv=((.01,.51),(.99,.51),(.99,.74),(.01,.74))
         for face in ((0,1,2),(0,2,3)):
@@ -131,10 +129,9 @@ class Slug:
                 sf=[(0,1,2),(0,2,3)]
             else: sp=sp@upper.T+anchor
             for face in sf:
-                points=sp[list(face)]; normal=np.cross(points[1]-points[0],points[2]-points[0]); normal/=np.linalg.norm(normal)
-                gray=round(7+7*max(0,normal@np.array([.2,-.4,.8944])))
-                u=(gray*4+1.5)/64
-                emit(points,[(u,GRAYSCALE_V)]*3,2,cull=appendage_lod>20)
+                points=sp[list(face)]
+                brightness=face_light(points*deform,light_direction=(.2,-.4,.8944),ambient=7/15,diffuse=7/15)
+                emit(points,[(0,0)]*3,None,cull=appendage_lod>20,color=0xffff,light=brightness)
             eye_center=upper@np.array([0,0,2.15])+anchor
             # Deform the center with the body but keep the billboard circular
             # in camera space. Undo deform on offsets before the common camera.
@@ -152,13 +149,17 @@ class Slug:
                 triangles.append(Triangle((Vertex(left,top,q,u0,v0),Vertex(rect_right,top,q,u1,v0),Vertex(left,bottom,q,u0,v1)),1,True,True))
             pupil=self.model['pupil']; pp=np.array(pupil['positions'])
             if appendage_lod<=20:
-                # Two noncoplanar faces form a raised ridge. This preserves a
-                # bulging, depth-tested pupil rather than baking black into eyes.
+                # Replace the masked two-face diamond with a geometric
+                # hexagon. Four triangles retain a compact rounded silhouette
+                # and the same two-plane raised ridge, without UVs.
                 low,high=pp[:,0].min(),pp[:,0].max()
                 cy,cz=(pp[:,1].min()+pp[:,1].max())/2,(pp[:,2].min()+pp[:,2].max())/2
-                ry,rz=np.ptp(pp[:,1])/math.sqrt(2),np.ptp(pp[:,2])/math.sqrt(2)
-                pp=np.array([(high,cy-ry,cz),(high,cy+ry,cz),(low,cy,cz+rz),(low,cy,cz-rz)])
-                pf=[(0,1,2),(1,0,3)]
+                ry,rz=np.ptp(pp[:,1])/2,np.ptp(pp[:,2])/2
+                angles=np.arange(6)*math.pi/3
+                heights=np.sin(angles)/math.sin(math.pi/3)
+                pp=np.column_stack((high-(high-low)*np.abs(heights)/math.sqrt(2),
+                                    cy+ry*np.cos(angles),cz+rz*heights))
+                pf=[(0,1,3),(1,2,3),(3,4,0),(4,5,0)]
             elif appendage_lod!=44:
                 unique=np.unique(pp,axis=0); apex=unique[np.argmax(unique[:,0])]
                 ring=unique[unique[:,0]<apex[0]-.01]
@@ -171,12 +172,9 @@ class Slug:
             # white eye sprites are camera-facing. Preserve pupil dimensions
             # during the body's breathing deformation.
             pp=pp/deform+eye_center
-            # Keep the keyed disk inside atlas rows 0..31, including the
-            # reciprocal lookup's small perspective reconstruction error.
-            pupil_uv=((.5/64,.25),(63.5/64,.25),(.5,.5/64),(.5,31.5/64))
             for face in pf:
-                uv=[pupil_uv[i] for i in face] if appendage_lod<=20 else [(.02,GRAYSCALE_V)]*3
-                emit(pp[list(face)],uv,2,appendage_lod<=20)
+                # Solid black is opaque: it needs no color key or texture mask.
+                emit(pp[list(face)],[(0,0)]*3,None,color=0)
         if len(triangles)>64: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
         return triangles
 
@@ -246,8 +244,8 @@ def main(argv=None):
     if args.preview:
         slug.preview(args.preview,args.time,args.lod,args.scale); print(f'Wrote {args.preview}'); return
     with Client(args.port,args.baud) as client:
-        if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED):
-            raise RuntimeError('Slug eyes require the new bitstream: run make gowin and program the board')
+        if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL):
+            raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
         print('Connected:',client.capabilities)
         for slot,data in enumerate(slug.textures()): client.upload_texture(slot,data)
         start=last=time.monotonic(); frames=0; lod=args.lod; scale=args.scale
