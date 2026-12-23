@@ -52,7 +52,7 @@ def budget_bound(records):
         # descriptor already buffered can be taken on the first ready clock.
         take=np.maximum(cost,fetch_time+28)
         fetch_time=np.where(active,take+1,fetch_time)
-        dispatch=np.maximum(take+overhead-(4 if (record[0]&3)==3 else 0),fragment_ready)
+        dispatch=np.maximum(take+overhead-(4 if (record[0]&3) in (2,3) else 0),fragment_ready)
         cost=np.where(drawing,dispatch+2,np.where(active,take+overhead-8,cost))
         fragment_ready=np.where(drawing,dispatch+span+13,fragment_ready)
     # Include end-of-fetch handoff, final drain and admission counter margin.

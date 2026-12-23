@@ -24,7 +24,10 @@ def raster(records,background=0):
         texture=record[0]&3
         points=np.array([struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)],dtype=np.int64)
         x,y,q,u,v=points.T
-        solid=texture==3
+        gouraud=texture in (1,2)
+        vertex_gains=q>>18 if gouraud else None
+        if gouraud: q=q&262143
+        solid=texture in (2,3)
         solid_color=int(u[0]) if solid else 0
         if solid: u=np.zeros_like(u); v=np.zeros_like(v)
         area=int((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]))
@@ -58,6 +61,12 @@ def raster(records,background=0):
         colors=np.full((480,RENDER_WIDTH),solid_color,dtype=np.uint32) if solid else ATLAS[ty,tx].astype(np.uint32)
         if record[1]&1: win &= colors!=0
         gain=((record[0]>>2)<<5)|(record[1]>>3) if record[1]&4 else 128
+        if gouraud:
+            a,b=int(vertex_gains[1]-vertex_gains[0]),int(vertex_gains[2]-vertex_gains[0])
+            dx1,dx2,dy1,dy2=int(x[1]-x[0]),int(x[2]-x[0]),int(y[1]-y[0]),int(y[2]-y[0])
+            lx,ly=div((a*dy2-b*dy1)<<13,area),div((dx1*b-dx2*a)<<13,area)
+            offset=(int(vertex_gains[0])<<9)-((lx*int(x[0])+ly*int(y[0]))>>4)
+            gain=np.clip(offset+((lx*SX+ly*SY)>>4),0,65536)>>9
         colors=((((colors>>11)*gain)>>7)<<11) | (((((colors>>5)&63)*gain)>>7)<<5) | (((colors&31)*gain)>>7)
         image[win]=colors[win]
         depth[win]=qq[win]
@@ -131,12 +140,13 @@ def main():
         commands.append(f'{status} {packet.hex()} {capture} {count}')
         return packet
     def mapped(triangles):
-        return [Triangle(tuple(Vertex(v.x,v.y,v.inv_z,*diagnostic_uv(v.u,v.v,t.texture or 0)) for v in t.vertices),
-                         None if t.texture is None else 0,t.color_key,t.rectangle,t.color,t.light) for t in triangles]
+        return [Triangle(tuple(Vertex(v.x,v.y,v.inv_z,*diagnostic_uv(v.u,v.v,t.texture or 0),v.light) for v in t.vertices),
+                         None if t.texture is None else 0,t.color_key,t.rectangle,t.color,t.light,t.gouraud) for t in triangles]
     def scene(triangles,bg=0,name=None,status=0,native=False):
         if not native: triangles=mapped(triangles)
         # Fixture coordinates are authored against the former 320-wide view.
-        triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light) for t in triangles]
+        triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v,v.light) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light,t.gouraud) for t in triangles]
+
         records=pack_triangles(triangles)
         command(BEGIN_SCENE,struct.pack('<H',bg))
         for i in range(0,len(records),5):
@@ -173,12 +183,11 @@ def main():
                     struct.pack('<BHB',0,0,2)+b'\0',
                     struct.pack('<BHB',1,0,1)+b'\0'):
         command(WRITE_TEXTURE,payload,status=2)
-    # Reserved material IDs no longer select independent texture memories.
-    for material in (1,2):
-        command(BEGIN_SCENE,b'\0\0')
-        bad=bytearray(prepare_records(pack_triangles([Triangle((Vertex(2,2,.2),Vertex(20,2,.2),Vertex(2,20,.2)))]))[0])
-        struct.pack_into('<I',bad,17*4,material)
-        command(DRAW_PREPARED,bad,status=5); command(PRESENT,status=3)
+    # Gouraud cannot reuse the rectangle bounds occupied by its plane data.
+    command(BEGIN_SCENE,b'\0\0')
+    bad=bytearray(prepare_records(pack_triangles([Triangle((Vertex(2,2,.2),Vertex(20,2,.2),Vertex(2,20,.2)))]))[0])
+    struct.pack_into('<I',bad,17*4,9)
+    command(DRAW_PREPARED,bad,status=5); command(PRESENT,status=3)
     # Dedicated palette entries let updates change one tile without quantizing.
     def set_corner(slot,value):
         x,y=(slot%2)*64,(slot//2)*64
@@ -220,6 +229,17 @@ def main():
     mixed += [material_rect(210,205,.25,2,width=85,height=75),
               Triangle((Vertex(210,200,.4),Vertex(300,215,.12),Vertex(235,285,.35)),None,False,False,0xffe0,.5)]
     scene(mixed,0x1083,'materials')
+    gouraud=[]
+    for i,(texture,color,levels,key) in enumerate(((0,0xffff,(0,1,.4),False),
+              (None,0xffff,(1,0,.4),False),(None,0xf800,(0,.6,1),False),
+              (None,0x07e0,(.2,1,.2),False),(None,0xffff,(0,0,0),True),
+              (None,0,(1,0,1),True))):
+        x,y=8+(i%3)*98,190+(i//3)*110
+        verts=tuple(Vertex(px,py,q,0,0,level) for (px,py,q),level in zip(
+              ((x,y,.4),(x+88,y+3,.2),(x+8,y+96,.3)),levels))
+        gouraud.append(Triangle(verts,texture,key,color=color,gouraud=True))
+        if key: gouraud.append(material_rect(x,y,.1,None,0x001f,width=92,height=100))
+    scene(gouraud,0x1083,'gouraud')
     for slot,value in enumerate(saved):
         value=int(value); set_corner(slot,value)
     scene([],0x1234,'empty')
@@ -297,7 +317,7 @@ def main():
     # Short phase sweep keeps default textures and exercises commit and CDC.
     quick=[]
     qs=1000
-    prepared=prepare_records(pack_triangles([Triangle(tuple(Vertex(v.x*.8,v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light) for t in cube(.63)]))
+    prepared=prepare_records(pack_triangles([Triangle(tuple(Vertex(v.x*.8,v.y,v.inv_z,v.u,v.v,v.light) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light,t.gouraud) for t in cube(.63)]))
     packets=[(HELLO,b''),(BEGIN_SCENE,b'\0\0')]
     packets += [(DRAW_PREPARED,b''.join(prepared[i:i+2])) for i in range(0,len(prepared),2)]
     packets += [(WRITE_BINS,bins) for bins in bin_packets(prepared)]

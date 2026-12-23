@@ -47,7 +47,8 @@ module units;
     reg clear=0, valid=0;
     reg [9:0] clear_x=0,x=0;
     reg [2:0] face=0;
-    reg solid=0;
+    reg solid=0,gouraud=0;
+    reg [7:0] pixel_light=128;
     reg [15:0] base_color=16'hffff;
     reg [7:0] light_gain=128;
     reg signed [31:0] q=0,uq=0,vq=0;
@@ -62,6 +63,10 @@ module units;
         // reciprocal lookup samples just below texel (64,40), at (63,39).
         if(write_x>=202 && write_x<218 && write_color!==16'h1dbc)
             $fatal(1,"perspective normalization at x=%d: %h",write_x,write_color);
+        if(write_x>=225) begin
+            if(write_color!==((((31*((write_x-225)*8))>>7)<<11)|(((63*((write_x-225)*8))>>7)<<5)|((31*((write_x-225)*8))>>7)))
+                $fatal(1,"Gouraud pixel gain alignment at x=%d: %h",write_x,write_color);
+        end
         writes=writes+1;
     end
     task automatic fragment(input integer depth_value, address);
@@ -194,6 +199,16 @@ module units;
         @(negedge clk); valid=0;
         repeat(12) @(negedge clk);
         if(writes!=60 || write_color!==16'h07e0) $fatal(1,"index zero incorrectly transparent");
+        // A new intensity every clock must reach the matching texel after
+        // the RAM delay, including the first and last pixel of a span.
+        solid=1; gouraud=1; face=0; base_color=16'hffff;
+        for(n=0;n<16;n=n+1) begin
+            @(negedge clk); q=50000<<12; uq=0; vq=0; x=225+n; pixel_light=n*8; valid=1;
+        end
+        @(negedge clk); valid=0;
+        repeat(12) @(negedge clk);
+        if(writes!=76) $fatal(1,"Gouraud stream throughput");
+        solid=0; gouraud=0;
         face=0;
         for(k=0;k<4;k=k+1) check_tmds(0,0,k);
         for(k=0;k<4;k=k+1) for(n=0;n<256;n=n+1) check_tmds(n,1,0);

@@ -192,6 +192,52 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(any(t.light<1 for t in triangles))
         prepare_scene(triangles)
 
+    def test_gouraud_descriptor_and_feature_negotiation(self):
+        vertices=(Vertex(20,20,.2,light=0),Vertex(120,20,.2,light=1),Vertex(20,120,.2,light=.5))
+        for texture,material in ((0,1),(None,2)):
+            triangle=Triangle(vertices,texture,color=0xf81f,gouraud=True)
+            record=pack_triangles([triangle])[0]
+            self.assertEqual(record[0]&3,material)
+            words=struct.unpack('<24I',prepare_record(record))
+            self.assertEqual(words[17]&3,material)
+            packed=sum((words[2+i]>>18)<<(14*i) for i in range(3))
+            packed|=(words[17]>>4)<<42|((words[1]>>14)&3)<<70|((words[1]>>29)&3)<<72
+            signed=lambda v,b:v-(1<<b) if v&(1<<(b-1)) else v
+            c=signed(packed&0xffffffff,32)
+            gx=signed((packed>>32)&0x1fffff,21); gy=signed((packed>>53)&0x1fffff,21)
+            for v in vertices:
+                value=c+((gx*round(v.x*16)+gy*round(v.y*16))>>4)
+                self.assertAlmostEqual(value/65536,v.light,delta=.003)
+            self.assertEqual(words[1]&16383,320)
+            self.assertEqual((words[1]>>16)&8191,320)
+            if texture is None: self.assertEqual(words[13],0xf81f)
+            self.assertTrue(prepare_scene([triangle]).features&FEATURE_GOURAUD)
+            client=Client.__new__(Client); client._features=31
+            client.command=lambda *args: self.fail('Gouraud requires feature negotiation before upload')
+            with self.assertRaises(RuntimeError): client.present([triangle])
+        for level in (-.1,1.1,float('nan')):
+            bad=(Vertex(20,20,.2,light=level),*vertices[1:])
+            with self.assertRaises(ValueError): pack_triangles([Triangle(bad,gouraud=True)])
+        with self.assertRaises(ValueError): pack_triangles([Triangle(vertices,rectangle=True,gouraud=True)])
+        steep=(Vertex(0,0,.2,light=0),Vertex(.0625,0,.2,light=1),Vertex(0,1,.2,light=0))
+        # Edge-on projected faces must retain geometry and average lighting,
+        # without rejecting the frame or flattening the other triangles.
+        for texture,material in ((0,0),(None,3)):
+            records=pack_triangles([Triangle(steep,texture,color=0x07e0,gouraud=True),
+                                    Triangle(vertices,texture,gouraud=True)])
+            self.assertEqual(records[0][0]&3,material)
+            self.assertEqual(records[1][0]&3,1 if texture==0 else 2)
+            words=struct.unpack('<24I',prepare_record(records[0]))
+            self.assertEqual(words[17]>>24,44)  # round((0+128+0)/3) + code bias
+            expected=pack_triangles([Triangle(steep,texture,color=0x07e0,light=43/128)])[0]
+            self.assertEqual(records[0],expected)
+            prepare_scene([Triangle(steep,texture,gouraud=True)])
+        # Direct malformed Gouraud records still fail validation.
+        invalid=bytearray(pack_triangles([Triangle(steep)])[0]); invalid[0]=1
+        struct.pack_into('<I',invalid,22,struct.unpack_from('<I',invalid,22)[0]|(128<<18))
+        with self.assertRaisesRegex(GouraudRangeError,'Gouraud gradient'):
+            prepare_record(invalid)
+
     def test_indexed_atlas_upload(self):
         indices=bytes(range(256))*80
         palette=struct.pack('<256H',*range(256))

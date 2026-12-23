@@ -17,6 +17,7 @@ FEATURE_RECTANGLE = 2
 FEATURE_PREPARED = 4
 FEATURE_MATERIAL = 8
 FEATURE_ATLAS = 16
+FEATURE_GOURAUD = 32
 DRAW_PREPARED = 0x14
 WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
@@ -97,6 +98,7 @@ class Vertex:
     inv_z: float
     u: float = 0.
     v: float = 0.
+    light: float = 1.
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,7 @@ class Triangle:
     rectangle: bool = False
     color: int = 0xffff
     light: float = 1.
+    gouraud: bool = False
 
 
 def face_light(points, light_direction=(-.4,.7,-1.), ambient=.2, diffuse=.8, two_sided=False):
@@ -127,6 +130,27 @@ def face_light(points, light_direction=(-.4,.7,-1.), ambient=.2, diffuse=.8, two
     if length==0: raise ValueError('lighting needs a nondegenerate face and nonzero light direction')
     cosine=sum(n[i]*light_direction[i] for i in range(3))/length
     return min(1.,ambient+diffuse*max(0.,abs(cosine) if two_sided else cosine))
+
+
+class GouraudRangeError(ValueError):
+    """The quantized lighting plane cannot be represented by the FPGA."""
+
+
+def _gouraud_plane(points, gains):
+    x,y=zip(*(p[:2] for p in points))
+    dx1,dx2=x[1]-x[0],x[2]-x[0]
+    dy1,dy2=y[1]-y[0],y[2]-y[0]
+    area=dx1*dy2-dx2*dy1
+    a,b=gains[1]-gains[0],gains[2]-gains[0]
+    gradients=[]
+    for n in (a*dy2-b*dy1,dx1*b-dx2*a):
+        g=(abs(n)<<13)//area*(-1 if n<0 else 1)
+        if not -(1<<20)<=g<(1<<20):
+            raise GouraudRangeError('Gouraud gradient exceeds +/-16 per pixel')
+        gradients.append(g)
+    origin=(gains[0]<<9)-((gradients[0]*x[0]+gradients[1]*y[0])>>4)
+    if not -(1<<31)<=origin<(1<<31): raise GouraudRangeError('Gouraud origin overflow')
+    return origin,gradients
 
 
 def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
@@ -152,6 +176,11 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                 raise ValueError('color must be RGB565')
             if not math.isfinite(triangle.light) or not 0<=triangle.light<=1:
                 raise ValueError('light must be finite in [0,1]')
+            if triangle.gouraud and triangle.rectangle:
+                raise ValueError('Gouraud rectangles must be submitted as two triangles')
+            if triangle.gouraud and any(not math.isfinite(v.light) or not 0<=v.light<=1 for v in triangle.vertices):
+                raise ValueError('vertex light must be finite in [0,1]')
+            vertex_gains=[round(v.light*triangle.light*128) for v in triangle.vertices]
             if triangle.rectangle:
                 a,b,c=triangle.vertices
                 if not (a.x==c.x and a.y==b.y and b.x>a.x and c.y>a.y and a.inv_z==b.inv_z==c.inv_z):
@@ -170,6 +199,7 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
             area=dx1*dy2-dx2*dy1
             if area<0:
                 points[1],points[2]=points[2],points[1]
+                vertex_gains[1],vertex_gains[2]=vertex_gains[2],vertex_gains[1]
                 dx1,dx2,dy1,dy2=dx2,dx1,dy2,dy1
                 area=-area
             if area>=16:
@@ -180,13 +210,26 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                         gradient=((abs(numerator)<<16)//area)*(-1 if numerator<0 else 1)
                         peak_gradient=max(peak_gradient,abs(gradient))
                         overflow |= not -(1<<31)<=gradient<(1<<31)
+            gouraud=triangle.gouraud
             gain=round(triangle.light*128)
+            if gouraud and area>=16:
+                try:
+                    _gouraud_plane(points,vertex_gains)
+                except GouraudRangeError:
+                    # Projection can make an otherwise valid face nearly
+                    # edge-on. Keep its geometry, UVs and depth; use its mean
+                    # vertex intensity only for this unrepresentable face.
+                    gouraud=False
+                    gain=round(sum(vertex_gains)/3)
             flags=int(bool(triangle.color_key)) | (int(bool(triangle.rectangle))<<1)
-            if gain!=128: flags|=4|((gain&31)<<3)
+            if gain!=128 and not gouraud: flags|=4|((gain&31)<<3)
             if triangle.texture is None:
                 points[0]=(*points[0][:3],triangle.color,0)
             slot=3 if triangle.texture is None else triangle.texture
-            if gain!=128: slot|=(gain>>5)<<2
+            if gouraud:
+                slot=2 if triangle.texture is None else 1
+                points=[(x,y,q|(g<<18),u,v) for (x,y,q,u,v),g in zip(points,vertex_gains)]
+            elif gain!=128: slot|=(gain>>5)<<2
             records.append(struct.pack('<BB',slot,flags)+b''.join(struct.pack('<hhIII',*p) for p in points))
         if not overflow:
             return records
@@ -207,8 +250,14 @@ def prepare_record(record: bytes) -> bytes:
         raise ValueError('invalid triangle record')
     gain=((record[0]>>2)<<5)|(record[1]>>3) if record[1]&4 else 128
     if not record[1]&4 and (record[1]&0xf8 or record[0]&12): raise ValueError('invalid lighting flags')
-    solid=(record[0]&3)==3
+    gouraud=(record[0]&3) in (1,2)
+    solid=(record[0]&3) in (2,3)
     p=[struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)]
+    vertex_gains=[q>>18 for x,y,q,u,v in p] if gouraud else [gain]*3
+    if gouraud:
+        if record[1]&0xfc or record[0]&12 or any(g>128 for g in vertex_gains):
+            raise ValueError('invalid Gouraud record')
+        p=[(x,y,q&262143,u,v) for x,y,q,u,v in p]
     color=p[0][3] if solid else 0
     if solid:
         if color>65535 or p[0][4] or any(v[3] or v[4] for v in p[1:]): raise ValueError('invalid solid color record')
@@ -223,6 +272,7 @@ def prepare_record(record: bytes) -> bytes:
     rectangle=bool(record[1]&2)
     if rectangle and not (x[0]==x[2] and y[0]==y[1] and x[1]>x[0] and y[2]>y[0] and p[0][2]==p[1][2]==p[2][2]):
         raise ValueError('invalid rectangle')
+    if rectangle and gouraud: raise ValueError('Gouraud rectangles are unsupported')
     words=[0]*24
     words[0]=(min(y)&65535)|(((max(y)-1)&65535)<<16)
     words[1]=(x[0]&65535)|((y[0]&65535)<<16)
@@ -262,6 +312,12 @@ def prepare_record(record: bytes) -> bytes:
                 if not -(1<<31)<=g<(1<<31): raise ValueError('gradient overflow')
                 words[11+attr*2+axis]=g
     if solid: words[13]=color
+    if gouraud and not empty:
+        origin,gradients=_gouraud_plane(p,vertex_gains)
+        packed=(origin&0xffffffff)|((gradients[0]&0x1fffff)<<32)|((gradients[1]&0x1fffff)<<53)
+        for i in range(3): words[2+i]|=((packed>>(14*i))&16383)<<18
+        words[17]|=((packed>>42)&0xfffffff)<<4
+        words[1]|=((packed>>70)&3)<<14|((packed>>72)&3)<<29
     return struct.pack('<24I',*(v&0xffffffff for v in words))
 
 
@@ -305,6 +361,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedSce
     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
     if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
+    if any(t.gouraud for t in triangles): features|=FEATURE_GOURAUD
     bins=tuple(bin_packets(records))
     return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins)
 

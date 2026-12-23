@@ -22,9 +22,12 @@ module renderer #(parameter BUDGET_ONLY=0) (
     output reg [15:0] max_cycles
 );
     localparam RENDER_WIDTH=640;
-    reg [63:0] remaining_mask;
+
     reg [1:0] bin_word, texture_id;
-    reg color_key, rectangle, solid;
+    reg color_key, rectangle, solid, gouraud;
+    reg signed [20:0] light_gx,light_gy;
+    reg signed [31:0] light_origin;
+    wire [73:0] pref_light={prefetched[1][30:29],prefetched[1][15:14],prefetched[17][31:4],prefetched[4][31:18],prefetched[3][31:18],prefetched[2][31:18]};
     reg [15:0] solid_color;
     reg [7:0] light_gain;
     // Flat registers avoid Gowin's incorrect merging of coefficient arrays.
@@ -64,8 +67,11 @@ module renderer #(parameter BUDGET_ONLY=0) (
         if(reset) begin
             fetch_state<=PF_IDLE; fetch_mask<=0; fetch_base<=0;
             fetch_word<=0; fetch_issuing<=0; fetch_exhausted<=0;
+        end else if(state[24]) begin
+            // Bin loading and traversal never overlap; share the same mask.
+            fetch_mask[bin_word*16+:16]<=bin_data;
         end else if(state[1]) begin
-            fetch_mask<=remaining_mask; fetch_base<=0; fetch_word<=0;
+            fetch_base<=0; fetch_word<=0;
             fetch_issuing<=0; fetch_exhausted<=0; fetch_state<=PF_SCAN;
         end else case(fetch_state)
             PF_SCAN: begin
@@ -128,7 +134,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [9:0] xmin, xmax;
     // A convex triangle crosses a scanline at exactly two edges. Descriptor
     // fetch gives these pipelined comparisons time to settle before clipping.
-    reg signed [15:0] pref_vertex_y1,pref_vertex_y2;
+    // Validated Y origins/edge deltas lie in [-7680,15360].
+    reg signed [14:0] pref_vertex_y1,pref_vertex_y2;
     reg [2:0] pref_below_vertex,below_vertex;
     wire [2:0] crossing_edge={below_vertex[2]^below_vertex[0],
                               below_vertex[1]^below_vertex[2],
@@ -136,9 +143,9 @@ module renderer #(parameter BUDGET_ONLY=0) (
     // These words arrive well before the last coefficient. Resolve crossing
     // flags in the fetch stage instead of spending preparation clocks on them.
     always @(posedge clk) begin
-        pref_vertex_y1<=$signed(prefetched[1][31:16])-$signed(prefetched[5][15:0]);
-        pref_vertex_y2<=$signed(prefetched[1][31:16])+$signed(prefetched[9][15:0]);
-        pref_below_vertex[0]<=$signed(sub_y[15:0])>=$signed(prefetched[1][31:16]);
+        pref_vertex_y1<=$signed({3'd0,prefetched[1][28:16]})-$signed(prefetched[5][15:0]);
+        pref_vertex_y2<=$signed({3'd0,prefetched[1][28:16]})+$signed(prefetched[9][15:0]);
+        pref_below_vertex[0]<=$signed(sub_y[15:0])>=$signed({3'd0,prefetched[1][28:16]});
         pref_below_vertex[1]<=$signed(sub_y[15:0])>=pref_vertex_y1;
         pref_below_vertex[2]<=$signed(sub_y[15:0])>=pref_vertex_y2;
         if(take_descriptor) below_vertex<=pref_below_vertex;
@@ -178,7 +185,12 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [3:0] span_cooldown;
     reg [9:0] span_x, span_end;
     reg [2:0] span_face;
-    reg span_solid;
+    reg span_solid,span_gouraud;
+    // Vertex intensities are in [0,1]. Q16 plane rounding over the
+    // viewport adds <.018, so signed 18-bit [-2,2) storage is sufficient.
+    reg signed [17:0] span_illumination;
+    reg signed [20:0] span_light_step;
+    wire [7:0] pixel_light=span_illumination<0 ? 8'd0 : (span_illumination>=65536 ? 8'd128 : {1'b0,span_illumination[15:9]});
     reg [15:0] span_color;
     reg [7:0] span_light;
     reg signed [31:0] span_accum[0:2], span_gx[0:2];
@@ -195,13 +207,16 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 span_x<=xmin;
                 span_end<=xmax;
                 span_face<={color_key,texture_id};
-                span_solid<=solid; span_color<=solid_color; span_light<=light_gain;
+                span_solid<=solid; span_gouraud<=gouraud;
+                span_illumination<=illumination_at_start; span_light_step<=light_gx;
+                span_color<=solid_color; span_light<=light_gain;
                 for(integer i=0;i<3;i=i+1) begin
                     span_accum[i]<=accum[i];
                     span_gx[i]<=gx[(i)*32+:32];
                 end
             end else if(span_active) begin
                 span_x<=span_x+1'b1;
+                span_illumination<=span_illumination+span_light_step;
                 for(integer i=0;i<3;i=i+1) span_accum[i]<=span_accum[i]+span_gx[i];
                 if(span_x==span_end) begin
                     span_active<=0;
@@ -215,6 +230,24 @@ module renderer #(parameter BUDGET_ONLY=0) (
     end
     wire signed [31:0] sub_y = $signed({1'b0, y, 4'b1000});
     wire signed [31:0] sub_x = (xmin <<< 4) + 8;
+    // A separate lighting plane evaluator runs while coverage/UV setup uses
+    // the shared multiplier. Host-packed global coefficients avoid extra
+    // descriptor reads and preparation clocks. Validator needs only timing.
+    wire signed [31:0] illumination_at_start;
+    generate if(!BUDGET_ONLY) begin: light_plane
+        reg signed [36:0] light_x_product,light_y_product;
+        reg signed [37:0] light_sum;
+        reg signed [17:0] evaluated;
+        always @(posedge clk) begin
+            light_x_product<=light_gx*$signed(sub_x[15:0]);
+            light_y_product<=light_gy*$signed(sub_y[15:0]);
+            light_sum<=$signed(light_x_product)+$signed(light_y_product);
+            evaluated<=light_origin+$signed(light_sum[35:4]);
+        end
+        assign illumination_at_start=evaluated;
+    end else begin: no_light_plane
+        assign illumination_at_start=0;
+    end endgenerate
     reg signed [31:0] select_a;
     reg signed [15:0] select_b;
     reg signed [47:0] product;
@@ -239,7 +272,9 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 select_b = sub_y;
             end
             state[9], state[10]: begin
-                select_a = $signed(ax[(edge_no)*16+:16]);
+                // The edge selection has already settled in selected_a.
+                select_a = selected_a;
+
                 select_b = {edge_floor[11:0],4'b1000};
             end
             state[16]: if(!BUDGET_ONLY && attr_clock<6) begin
@@ -275,6 +310,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
         .x(span_x),
         .face(span_face),
         .solid(span_solid),.base_color(span_color),.light_gain(span_light),
+        .gouraud(span_gouraud),.pixel_light(pixel_light),
         .texture_write(texture_write), .texture_address(texture_address), .texture_data(texture_data),
         .q(span_accum[0]),
         .uq(span_accum[1]),
@@ -296,7 +332,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
             busy <= 0;
             done <= 0;
 
-            remaining_mask<=0; bin_word<=0; texture_id<=0; color_key<=0;
+            bin_word<=0; texture_id<=0; color_key<=0;
             cycles <= 0;
             max_cycles <= 0;
             edge_no <= 0;
@@ -330,7 +366,6 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     state[24]: begin
                         state<=25'd1<<24;
  begin
-                        remaining_mask[bin_word*16+:16]<=bin_data;
                         if(bin_word==3) state<=ST_1;
                         else begin bin_word<=bin_word+1'b1; state<=ST_BIN1; end
                     end
@@ -341,20 +376,23 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     state[2]: begin
                         state<=ST_2;
                         if(take_descriptor) begin
-                            ox<=prefetched[1][15:0]; oy<=prefetched[1][31:16];
+                            ox<={2'd0,prefetched[1][13:0]}; oy<={3'd0,prefetched[1][28:16]};
+                            gouraud<=prefetched[17][0]!=prefetched[17][1];
+                            light_origin<=pref_light[31:0]; light_gx<=pref_light[52:32]; light_gy<=pref_light[73:53];
                             for(integer i=0;i<3;i=i+1) begin
                                 base[i*18+:18]<=prefetched[2+i][17:0];
                                 ax[i*16+:16]<=prefetched[5+2*i][15:0]; by[i*16+:16]<=prefetched[5+2*i][31:16];
                                 ec[i*32+:32]<=prefetched[6+2*i];
-                                gx[i*32+:32]<=(prefetched[17][1:0]==3 && i!=0) ? 0 : prefetched[11+2*i];
-                                gy[i*32+:32]<=(prefetched[17][1:0]==3 && i!=0) ? 0 : prefetched[12+2*i];
+                                gx[i*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[11+2*i];
+                                gy[i*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[12+2*i];
                                 edge_slope[i*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
                                 edge_origin[i*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
                                 edge_first_line[i*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
+
                             end
                             texture_id<=prefetched[17][1:0]; color_key<=prefetched[17][2];
                             rectangle<=prefetched[17][3]; edge_no<=0;
-                            solid<=prefetched[17][1:0]==3; solid_color<=prefetched[13][15:0];
+                            solid<=prefetched[17][1]; solid_color<=prefetched[13][15:0];
                             light_gain<=prefetched[17][31:24]!=0 ? prefetched[17][31:24]-8'd1 : 8'd128;
                             if(prefetched[17][3]) begin
                                 xmin<=prefetched[17][13:4]; xmax<=prefetched[17][23:14]; state<=ST_20;

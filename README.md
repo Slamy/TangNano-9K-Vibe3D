@@ -31,9 +31,10 @@ The cube demo packs up to three 64×64 images into atlas regions and quantizes t
 
 LED 0 indicates renderer readiness, LED 1 is a latched render/deadline fault, and LED 2 is a heartbeat. The button on pin 4 resets the design and clears serial/scene state. Texture RAM contents survive a button reset; power-up/programming initializes diagnostic textures.
 
-The current host-prepared placed build uses **6,261 / 8,640 logic resources**, **25 / 26 block RAMs** and **5.75 / 10 DSP resources** (including three 9×9 lighting multipliers), and **5,813 / 6,693 registers**. Timing passes at 63 MHz rendering, 25.2 MHz pixels and 126 MHz serialization, with zero setup/hold violations; minimum reported setup slack is **+1.489 ns**. Recovery, removal and pulse-width checks also pass. The measured render-domain Fmax is 69.520 MHz. The updated bitstream still needs board verification.
+The current host-prepared placed build uses **6,362 / 8,640 logic resources**, **26 / 26 block RAMs** and **7.75 / 10 DSP resources** (including three 9×9 colour multipliers and two additional light-plane multipliers), and **5,770 / 6,693 registers**. Timing passes at 63 MHz rendering, 25.2 MHz pixels and 126 MHz serialization, with zero setup/hold violations; minimum reported setup slack is **+0.109 ns**. Recovery, removal and pulse-width checks also pass. The measured render-domain Fmax is 63.437 MHz. The updated bitstream still needs board verification.
 
 The renderer uses a fixed width of 640 pixels. The client checks the width reported by HELLO before uploading a scene.
+
 
 
 ## PS1Slug showcase
@@ -46,7 +47,7 @@ make program
 python3 tools/slug_demo.py --port /dev/ttyUSB1
 ```
 
-This is an animated character showcase: the host applies the original three-joint skin, breathing/stretching and pupil blinks, then clips and projects geometry. The original 128×128 leopard skin retains every source pixel at RGB565 precision. The host calculates per-face lighting without baking it into the palette. Lighting is enabled by default on the body and ground, using ambient `.25` plus diffuse `.75` from world-space direction `(.6,-.8,1)`. It follows the animated surface normals and stays fixed as the camera orbits. Use `--no-lighting` for full-bright textures, or set `--light-direction X Y Z --ambient A --diffuse D`; +X points toward the head and +Z is up. Eye whites retain their original baked sprite shading; stalks and pupils remain solid black. These controls need no FPGA rebuild or additional descriptor bytes. Camera-facing eyes retain their transparent outline. Separate raised pupil meshes face the model's +X (head) direction, use back-face culling and the scanline depth buffer; they are not painted into the eye texture.
+This is an animated character showcase: the host applies the original three-joint skin, breathing/stretching and pupil blinks, then clips and projects geometry. The original 128×128 leopard skin retains every source pixel at RGB565 precision. The host recomputes area-weighted shared vertex normals after skinning and deformation, then calculates per-vertex lighting without baking it into the palette. Gouraud lighting is enabled by default on the body; the planar ground uses flat lighting, using ambient `.25` plus diffuse `.75` from world-space direction `(.6,-.8,1)`. It follows the animated surface normals and stays fixed as the camera orbits. Use `--no-lighting` for full-bright textures, or set `--light-direction X Y Z --ambient A --diffuse D`; +X points toward the head and +Z is up. Eye whites retain their original baked sprite shading; stalks and pupils remain solid black. Gouraud requires feature bit 5 and a rebuilt/programmed FPGA bitstream; `--shading flat` works with the earlier atlas firmware. Both modes use the same 96-byte descriptors. Use `--shading flat` to compare against per-face lighting. Camera-facing eyes retain their transparent outline. Separate raised pupil meshes face the model's +X (head) direction, use back-face culling and the scanline depth buffer; they are not painted into the eye texture.
 
 The default body now uses **all 44 original triangles**, original UV coordinates and skin weights. The camera makes a level orbit around the slug with world +Z up; the ground stays at Z=0. The host prepares all edge equations, fixed-point intersection coefficients, attribute gradients and bin masks. The FPGA corrects edge estimates against exact integer equations; no divider is instantiated in the hardware build. This requires rebuilding and programming the updated bitstream.
 
@@ -101,6 +102,18 @@ solid = Triangle(tuple(Vertex(v.x+180,v.y,v.inv_z) for v in vertices),
 # Submit [textured, solid] together with Client.present().
 ```
 
+Gouraud triangles supply a brightness at each vertex and set `gouraud=True`. This works with the atlas or a solid base colour:
+
+```python
+vertices = (Vertex(100, 100, .2, 0, 0, light=.25),
+            Vertex(300, 100, .2, 1, 0, light=1),
+            Vertex(100, 300, .2, 0, 1, light=.6))
+textured = Triangle(vertices, texture=0, gouraud=True)
+solid = Triangle(vertices, texture=None, color=0xffff, gouraud=True)
+```
+
+Vertex intensities are in `[0,1]`; `Triangle.light` optionally multiplies all three before quantization. Intensity is interpolated in screen space, while UVs and depth retain their existing perspective handling. Gouraud rectangles must be split into two triangles. When projection makes a face almost edge-on and its lighting gradients exceed the signed Q16 range `[-16,16)` per pixel, the host uses the mean vertex intensity as flat lighting for that face. Geometry, UVs and depth are preserved, and other faces retain Gouraud shading. Direct invalid Gouraud records are still rejected. The shader clamps intensity and applies it after texture lookup and colour-key testing. The slug uses Gouraud on its body, flat light on the ground, baked shading in the eye sprite, and opaque black for stalks/pupils.
+
 `face_light` implements flat Lambert diffuse plus ambient illumination. Winding determines the face normal; `light_direction` points from the surface toward the light, in the same coordinate system as the face. `two_sided=True` lights either normal orientation. Reuse the same brightness for all triangles produced by clipping that face. Custom host lighting can supply `light` directly. Brightness is quantized in increments of 1/128; RGB565 components are multiplied and truncated independently. Full brightness preserves the original colors exactly.
 
 To see lit textured and solid faces in one scene:
@@ -140,9 +153,10 @@ Accepted scenes switch banks, bins and background during vertical blank, before 
 | Shared RGB565 palette (256 entries) | 1 |
 | Two descriptor banks | 6 |
 | Both scenes' bin masks | 1 |
-| **Total** | **25 / 26** |
+| Brightness delay FIFO | 1 |
+| **Total** | **26 / 26** |
 
-Explicit 512-word descriptor banks avoid rounding the compact storage to a larger power of two. Packet payload storage uses distributed RAM. Atlas and palette RAM have separate read/write ports, so uploads do not stall rasterization. The palette lookup occupies an existing pipeline register stage; throughput remains one pixel per clock and the shader drain remains twelve clocks. The two PLLs generate 126 MHz serialization / 25.2 MHz pixels and an independent 63 MHz render clock. Existing toggle synchronizers and stable-payload constraints handle the pixel/render crossing; UART RX has a two-flop synchronizer. No blanket inter-clock timing exceptions are used.
+Explicit 512-word descriptor banks avoid rounding the compact storage to a larger power of two. Packet payload storage uses distributed RAM. Atlas and palette RAM have separate read/write ports, so uploads do not stall rasterization. The palette lookup occupies an existing pipeline register stage. Gouraud evaluates its light plane in parallel with preparation and delays the resulting per-pixel gains in a RAM FIFO; throughput remains one pixel per clock and the shader drain remains twelve clocks. Bin loading and traversal share one candidate-mask register. The two PLLs generate 126 MHz serialization / 25.2 MHz pixels and an independent 63 MHz render clock. Existing toggle synchronizers and stable-payload constraints handle the pixel/render crossing; UART RX has a two-flop synchronizer. No blanket inter-clock timing exceptions are used.
 
 ## Wire protocol, version 1
 
@@ -178,16 +192,18 @@ Response opcode is request opcode OR 0x80; sequence matches the request. The fir
 | Descriptor word | Contents |
 | --- | --- |
 | 0 | Minimum Y and inclusive maximum Y, packed Q4 u16; `[1,0]` marks an empty primitive |
-| 1 | Origin vertex X/Y, packed Q4 u16 |
-| 2–4 | Origin q, uq, vq, unsigned 18-bit |
+| 1 | Origin vertex X/Y, Q4 X in bits 0–13 and Y in 16–28; Gouraud uses bits 14–15 and 29–30 for light-plane data |
+| 2–4 | Origin q, uq, vq in low 18 bits; Gouraud uses high 14 bits for light-plane data |
 | 5, 7, 9 | Edge A/B, packed signed 16-bit |
 | 6, 8, 10 | Biased signed edge constant C |
 | 11–16 | Signed gradients gx/gy for q, uq, vq, in Q30; solid materials reuse word 13 low 16 bits for RGB565 color and ignore UV gradients |
-| 17 | Material ID bits 0–1 (0 atlas, 3 solid; 1–2 reserved), color key bit 2, rectangle bit 3, rectangle xmin bits 4–13 and xmax bits 14–23, lighting code bits 24–31 |
+| 17 | Material ID bits 0–1 (0 flat atlas, 1 Gouraud atlas, 2 Gouraud solid, 3 flat solid), color key bit 2, rectangle bit 3, rectangle xmin bits 4–13 and xmax bits 14–23, lighting code bits 24–31 |
 | 18–23 | Edge pairs: slope in signed bits 0–26 and first-line low 5 bits in 27–31; origin in signed bits 0–27 and first-line high 4 bits in 28–31. Coefficients use Q16. |
 
 
-The lighting code is zero for full brightness; codes 1–128 select gain `(code-1)/128`. Codes 129–255 are rejected. Solid materials use word 13 low 16 bits for their base color and only interpolate q; the host emits zero UV origins.
+For flat materials, the lighting code is zero for full brightness; codes 1–128 select gain `(code-1)/128`. Codes 129–255 are rejected. Solid materials use word 13 low 16 bits for their base color and only interpolate q; the host emits zero UV origins.
+
+For Gouraud materials, bits 4–31 of word 17 hold coefficients instead of flat light/rectangle bounds. Let `P = (C & 0xffffffff) | ((gx & 0x1fffff) << 32) | ((gy & 0x1fffff) << 53)`. `C` is signed Q16 intensity at screen origin and `gx,gy` are signed 21-bit Q16 gradients per pixel. Consecutive low-to-high chunks of P occupy words 2,3,4 bits 18–31 (14 bits each), word 17 bits 4–31 (28 bits), word 1 bits 14–15 (2 bits), and word 1 bits 29–30 (2 bits). Origin X/Y must be decoded from their low 14/13 bits. These unused bits preserve the 24-word descriptor and UART size. The host calculates coefficients from the quantized projected vertices; the FPGA evaluates the light plane with two parallel multipliers while coverage/UV preparation proceeds. Coefficients must describe intensities in `[0,1]` at the quantized triangle vertices. The signed 18-bit Q16 span accumulator covers that range plus the bounded rounding error. Both shader and validator retain their original cycle schedule.
 
 For rectangles, the host validates top-left, top-right and bottom-left vertices at constant depth and prepares the same attribute planes. Coverage includes top/left sample centers and excludes bottom/right. It consumes one descriptor and skips edge-intersection calculations. The Python API remains `Triangle(vertices, texture=0, color_key=True, rectangle=True)`.
 
@@ -200,7 +216,7 @@ Index writes carry 1–252 bytes and must remain within 20,480 texels. Palette w
 
 All responses below include status as byte zero:
 
-- **GET_FEATURES**, 3 bytes: status u8, feature mask u16. Bit 0 = RGB565-zero color key; bit 1 = rectangle primitive; bit 2 = host-prepared descriptor/bin uploads; bit 3 = solid materials and per-face lighting; bit 4 = indexed 128×160 atlas and palette upload contract. Older firmware returns unknown-command status.
+- **GET_FEATURES**, 3 bytes: status u8, feature mask u16. Bit 0 = RGB565-zero color key; bit 1 = rectangle primitive; bit 2 = host-prepared descriptor/bin uploads; bit 3 = solid materials and per-face lighting; bit 4 = indexed 128×160 atlas and palette upload contract; bit 5 = Gouraud lighting and packed affine light planes. Older firmware returns unknown-command status.
 - **HELLO**, 16 bytes: status u8, version u8, capacity u8, atlas count u8 (1), width u16, height u16, baud u32, line limit u16, physical line clocks u16.
 - **GET_STATUS**, 14 bytes: status u8, active generation u16, flags u8, staged triangle count u8, active predicted maximum u16, busiest validation line u16, measured rendering maximum u16, deadline fault u8, protocol error count u16. Flag bits 0/1/2 mean active scene / building scene / poisoned scene.
 - **Successful PRESENT**, 7 bytes: status u8, active generation u16, predicted maximum u16, busiest line u16.

@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 import time
 import numpy as np
-from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, face_light, Triangle, Vertex, PreparedScene, prepare_scene
+from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, face_light, Triangle, Vertex, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
 from atlas import uv as atlas_uv, decode as decode_atlas
 
@@ -32,10 +32,12 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud"):
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
         self.lighting=lighting
+        if shading not in ("flat","gouraud"): raise ValueError("shading must be flat or gouraud")
+        self.shading=shading
         self.light_direction=tuple(light_direction)
         self.ambient,self.diffuse=ambient,diffuse
         # Validate even when lighting is disabled; configuration errors should
@@ -52,6 +54,17 @@ class Slug:
     def shade(self,world_points):
         """Fixed world-space light: animated normals change, camera orbit does not."""
         return face_light(world_points,self.light_direction,self.ambient,self.diffuse) if self.lighting else 1.
+
+    def vertex_lighting(self,points,faces):
+        # Area-weighted shared normals smooth lighting across UV seams without
+        # smoothing the geometry. Recompute after skinning and nonuniform scale.
+        normals=np.zeros_like(points)
+        face_normals=np.cross(points[faces[:,1]]-points[faces[:,0]],points[faces[:,2]]-points[faces[:,0]])
+        for corner in range(3): np.add.at(normals,faces[:,corner],face_normals)
+        lengths=np.linalg.norm(normals,axis=1)
+        normals/=np.maximum(lengths[:,None],1e-30)
+        light=np.array(self.light_direction); light/=np.linalg.norm(light)
+        return np.clip(self.ambient+self.diffuse*np.maximum(0,normals@light),0,1)
 
     def body_positions(self,seconds,lod):
         points,weights,_,_=self.meshes[str(lod)]
@@ -79,19 +92,19 @@ class Slug:
         def camera(points):
             relative=np.array(points)*deform-center
             return np.column_stack((relative@right,relative@up,distance-relative@toward))
-        def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.):
+        def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.,vertex_lights=None):
             p=camera(points)
             if cull:
                 a,b=p[1]-p[0],p[2]-p[0]
                 determinant=(a[1]*b[2]-a[2]*b[1])*p[0,0]+(a[2]*b[0]-a[0]*b[2])*p[0,1]+(a[0]*b[1]-a[1]*b[0])*p[0,2]
                 if determinant<=0: return
-            polygon=clip_polygon([(*point,*tex) for point,tex in zip(p,uv)],lambda a:a[2]-.1)
-            polygon=[(RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*x/z,240-focal*y/z,1/z,u/z,v/z) for x,y,z,u,v in polygon]
+            polygon=clip_polygon([(*point,*tex,float(gain)) for point,tex,gain in zip(p,uv,vertex_lights if vertex_lights is not None else (1,1,1))],lambda a:a[2]-.1)
+            polygon=[(RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*x/z,240-focal*y/z,1/z,u/z,v/z,gain) for x,y,z,u,v,gain in polygon]
             for d in (lambda a:a[0],lambda a:RENDER_WIDTH-a[0],lambda a:a[1],lambda a:480-a[1]):
                 if polygon: polygon=clip_polygon(polygon,d)
             for i in range(1,len(polygon)-1):
-                vertices=tuple(Vertex(x,y,q,uq/q,vq/q) for x,y,q,uq,vq in (polygon[0],polygon[i],polygon[i+1]))
-                triangles.append(Triangle(vertices,texture,key,color=color,light=light))
+                vertices=tuple(Vertex(x,y,q,uq/q,vq/q,gain) for x,y,q,uq,vq,gain in (polygon[0],polygon[i],polygon[i+1]))
+                triangles.append(Triangle(vertices,texture,key,color=color,light=light,gouraud=vertex_lights is not None))
         ground=np.array([[-14,-9,0],[4,-9,0],[4,9,0],[-14,9,0]],dtype=float)/deform
         ground_uv=[atlas_uv(u,v,32,128,64,16) for u,v in ((0,0),(1,0),(1,1),(0,1))]
         for face in ((0,1,2),(0,2,3)):
@@ -99,6 +112,8 @@ class Slug:
         _,_,faces,uvs=self.meshes[str(lod)]
         uvs=np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in uvs])
         positions=self.body_positions(seconds,lod)
+        gouraud=self.lighting and self.shading=="gouraud"
+        vertex_lights=self.vertex_lighting(positions*deform,faces) if gouraud else np.ones(len(positions))
         body_camera=camera(positions)
         if np.all(body_camera[:,2]>=.1):
             sx=RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*body_camera[:,0]/body_camera[:,2]
@@ -112,11 +127,11 @@ class Slug:
             fx,fy=sx[faces],sy[faces]
             area=(fx[:,1]-fx[:,0])*(fy[:,2]-fy[:,0])-(fx[:,2]-fx[:,0])*(fy[:,1]-fy[:,0])
             for i in np.flatnonzero(area<0):
-                vertices=tuple(Vertex(float(sx[v]),float(sy[v]),float(q[v]),float(u*q[v]/q[v]),float(w*q[v]/q[v]))
+                vertices=tuple(Vertex(float(sx[v]),float(sy[v]),float(q[v]),float(u*q[v]/q[v]),float(w*q[v]/q[v]),float(vertex_lights[v]))
                                for v,(u,w) in zip(faces[i],uvs[i]))
-                triangles.append(Triangle(vertices,light=self.shade(positions[faces[i]]*deform)))
+                triangles.append(Triangle(vertices,light=1. if gouraud else self.shade(positions[faces[i]]*deform),gouraud=gouraud))
         else:
-            for face,uv in zip(faces,uvs): emit(positions[face],uv,light=self.shade(positions[face]*deform))
+            for face,uv in zip(faces,uvs): emit(positions[face],uv,light=1. if gouraud else self.shade(positions[face]*deform),vertex_lights=vertex_lights[face] if gouraud else None)
         appendage_lod=self.appendage_lod
         for side in (-1,1):
             upper=(rotation(0,-side*.460194)@rotation(1,.306796))[:3,:3]
@@ -235,7 +250,8 @@ def main(argv=None):
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
     parser.add_argument('--scale',type=float,default=.65,help='scene size; default .65 preserves the full-size orbit'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
-    parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='flat ambient/diffuse lighting on body and ground (default on)')
+    parser.add_argument('--shading',choices=('flat','gouraud'),default='gouraud',help='body shading; default smooth vertex lighting')
+    parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='ambient/diffuse lighting on body and ground (default on)')
     parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='world-space direction toward the light; +X head, +Z up')
     parser.add_argument('--ambient',type=float,default=.25,help='ambient light strength (default .25)')
     parser.add_argument('--diffuse',type=float,default=.75,help='directional light strength (default .75)')
@@ -244,7 +260,7 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if args.fps<=0 or not 0<args.scale<=1.5 or args.duration<0: parser.error('require positive fps, scale in (0,1.5], duration >=0')
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse)
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading)
     except ValueError as error:
         parser.error(str(error))
     slug.appendage_lod=args.appendage_lod
@@ -253,6 +269,8 @@ def main(argv=None):
     with Client(args.port,args.baud) as client:
         if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS):
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
+        if slug.lighting and slug.shading=='gouraud' and not client.get_features()&FEATURE_GOURAUD:
+            raise RuntimeError('Gouraud shading requires the new FPGA bitstream; rebuild/program or use --shading flat')
         print('Connected:',client.capabilities)
         client.upload_atlas(*slug.atlas())
         start=last=time.monotonic(); frames=0; lod=args.lod; scale=args.scale

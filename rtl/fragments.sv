@@ -10,6 +10,8 @@ module fragments (
     input wire solid,
     input wire [15:0] base_color,
     input wire [7:0] light_gain,
+    input wire gouraud,
+    input wire [7:0] pixel_light,
     input wire texture_write,
     input wire [15:0] texture_address,
     input wire [15:0] texture_data,
@@ -70,7 +72,10 @@ module fragments (
     reg [1:0] fine_shift6;
     reg [9:0] index2;
     reg [17:0] u0, v0, u1, v1, u2, v2, u3, v3, r3, z1, z2, z3;
-    reg [35:0] pu4, pv4, pu5, pv5, pu6, pv6;
+    reg [35:0] pu4, pv4, pu5, pv5;
+    reg [10:0] pu6,pv6;
+    wire [35:0] coarse_u=pu5 >> {right_shift5[4:2],2'b00};
+    wire [35:0] coarse_v=pv5 >> {right_shift5[4:2],2'b00};
     reg [7:0] pu7,pv7;
     wire [35:0] shifted_u=pu6 >> fine_shift6;
     wire [35:0] shifted_v=pv6 >> fine_shift6;
@@ -83,6 +88,18 @@ module fragments (
     reg [15:0] color10;
     reg [12:0] red11,blue11;
     reg [13:0] green11;
+    // A tiny delay FIFO uses the one remaining block RAM instead of 88
+    // fabric registers. Read-before-write addresses are ten clocks apart.
+    (* ram_style="block" *) reg [7:0] light_delay[0:511] /* synthesis syn_ramstyle="block_ram" */;
+    reg [3:0] light_pointer;
+    reg [7:0] gain10;
+    wire [3:0] light_read=light_pointer-4'd10;
+    always @(posedge clk) begin
+        if(reset) light_pointer<=0;
+        else light_pointer<=light_pointer+1'b1;
+        light_delay[light_pointer]<=gouraud ? pixel_light : light_gain;
+        gain10<=light_delay[light_read];
+    end
     integer j;
     assign write_valid = enables[11] && pass11 && opaque11;
     assign write_x = xx[11];
@@ -119,9 +136,9 @@ module fragments (
             3: index9<=atlas3[address8[11:0]];
             default: index9<=atlas4[address8[11:0]];
         endcase
-        red11<=color10[15:11]*light_gain;
-        green11<=color10[10:5]*light_gain;
-        blue11<=color10[4:0]*light_gain;
+        red11<=color10[15:11]*gain10;
+        green11<=color10[10:5]*gain10;
+        blue11<=color10[4:0]*gain10;
         // A discarded texel must suppress BOTH color and depth writes.
         opaque11<=!ff[10][2] || color10!=16'd0;
         if(solid) color10<=base_color;
@@ -164,8 +181,10 @@ module fragments (
             pv5 <= pv4;
             right_shift5 <= right_shift4;
             pass5 <= pass4;
-            pu6 <= pu5 >> {right_shift5[4:2], 2'b00};
-            pv6 <= pv5 >> {right_shift5[4:2], 2'b00};
+            // Fine shift is at most three. A coarse quotient >=2048
+            // will clamp to 255 afterwards, so saturating here is exact.
+            pu6 <= |coarse_u[35:11] ? 11'd2047 : coarse_u[10:0];
+            pv6 <= |coarse_v[35:11] ? 11'd2047 : coarse_v[10:0];
             fine_shift6 <= right_shift5[1:0];
             pass6 <= pass5;
             // Clamp before storing the quotient. Only eight coordinate bits
@@ -187,10 +206,10 @@ module fragments (
         end
     end
     // synthesis translate_off
-    reg [24:0] previous_material;
+    reg [25:0] previous_material;
     always @(posedge clk) begin
-        previous_material<={solid,light_gain,base_color};
-        if(!reset && (|enables) && previous_material!={solid,light_gain,base_color})
+        previous_material<={gouraud,solid,light_gain,base_color};
+        if(!reset && (|enables) && previous_material!={gouraud,solid,light_gain,base_color})
             $fatal(1,"span material changed before shader drain");
     end
     always @(posedge clk)

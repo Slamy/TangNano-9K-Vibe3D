@@ -49,13 +49,13 @@ class SlugTests(unittest.TestCase):
         lit=Slug(); unlit=Slug(lighting=False)
         opposite=Slug(light_direction=(-.6,.8,-1.))
         scenes=[s.triangles(0) for s in (lit,unlit,opposite)]
-        shape=lambda triangles:[(t.vertices,t.texture,t.color,t.color_key,t.rectangle) for t in triangles]
+        shape=lambda triangles:[(tuple((v.x,v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color,t.color_key,t.rectangle) for t in triangles]
         self.assertEqual(shape(scenes[0]),shape(scenes[1]))
         self.assertEqual(shape(scenes[0]),shape(scenes[2]))
-        lit_body=[t.light for t in scenes[0] if t.texture==0 and not t.rectangle]
+        lit_body=[t.light*v.light for t in scenes[0] if t.texture==0 and not t.rectangle for v in t.vertices]
         self.assertGreater(max(lit_body)-min(lit_body),.3)
-        self.assertTrue(all(t.light==1 for t in scenes[1] if t.texture==0))
-        self.assertNotEqual([t.light for t in scenes[0]],[t.light for t in scenes[2]])
+        self.assertTrue(all(t.light*v.light==1 for t in scenes[1] if t.texture==0 for v in t.vertices))
+        self.assertNotEqual([t.light*v.light for t in scenes[0] for v in t.vertices],[t.light*v.light for t in scenes[2] for v in t.vertices])
         # The two ground triangles share one planar normal and light level.
         self.assertEqual(scenes[0][0].light,scenes[0][1].light)
         self.assertLess(scenes[0][0].light,1)
@@ -72,6 +72,31 @@ class SlugTests(unittest.TestCase):
         self.assertEqual(lit.shade(face),before)
         for options in ({'light_direction':(0,0,0)},{'ambient':-1},{'diffuse':float('nan')}):
             with self.assertRaises(ValueError): Slug(**options)
+
+    def test_gouraud_normals_and_flat_fallback(self):
+        smooth=Slug(); flat=Slug(shading='flat')
+        for seconds in (0,1,4.2,15):
+            a,b=smooth.triangles(seconds),flat.triangles(seconds)
+            self.assertEqual(len(a),len(b))
+            self.assertEqual([[v.x for v in t.vertices] for t in a],[[v.x for v in t.vertices] for t in b])
+            self.assertTrue(any(t.gouraud for t in a))
+            self.assertFalse(any(t.gouraud for t in b))
+            self.assertTrue(all(.25<=v.light<=1 for t in a if t.gouraud for v in t.vertices))
+            self.assertTrue(any(max(v.light for v in t.vertices)-min(v.light for v in t.vertices)>.05 for t in a if t.gouraud))
+        self.assertFalse(any(t.gouraud for t in Slug(lighting=False).triangles(0)))
+
+    def test_edge_on_gouraud_pose_keeps_rendering(self):
+        from vibe3d import prepare_records, prepare_scene
+        # A non-grid pose missed by the original 50 ms animation sweep.
+        for seconds in (24.28820161262068,3486.6427095338463):
+            triangles=self.slug.triangles(seconds)
+            records=pack_triangles(triangles)
+            if RENDER_WIDTH==640:
+                self.assertTrue(any(t.gouraud and (r[0]&3)==0 for t,r in zip(triangles,records)))
+            self.assertTrue(any((r[0]&3)==1 for r in records))
+            self.assertEqual(len(prepare_records(records)),len(triangles))
+            for dt in np.linspace(-.02,.02,41):
+                prepare_scene(self.slug.triangles(seconds+float(dt)))
 
     def test_persistent_atlas(self):
         from atlas import decode, rgb565
