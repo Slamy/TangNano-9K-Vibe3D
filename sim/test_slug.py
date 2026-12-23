@@ -85,13 +85,41 @@ class SlugTests(unittest.TestCase):
             self.assertTrue(any(max(v.light for v in t.vertices)-min(v.light for v in t.vertices)>.05 for t in a if t.gouraud))
         self.assertFalse(any(t.gouraud for t in Slug(lighting=False).triangles(0)))
 
+    def test_light_counter_rotates_at_twice_camera_speed(self):
+        slug=Slug()
+        # Camera advances 45 degrees in 3.75 s; the light turns -90 degrees.
+        np.testing.assert_allclose(slug.light_direction_at(3.75),(-.8,-.6,1),atol=1e-12)
+        np.testing.assert_allclose(slug.light_direction_at(7.5),(-.6,.8,1),atol=1e-12)
+        np.testing.assert_allclose(slug.light_direction_at(15),slug.light_direction,atol=1e-12)
+        for seconds in (0,.123,7.5,30,1234):
+            light=slug.light_direction_at(seconds)
+            self.assertEqual(light[2],1)
+            self.assertAlmostEqual(np.linalg.norm(light),math.sqrt(2))
+        before=slug.light_direction_at(3.75);slug.azimuth+=1
+        self.assertEqual(slug.light_direction_at(3.75),before)
+        fixed=Slug(light_speed=0)
+        self.assertEqual(fixed.light_direction_at(1234),fixed.light_direction)
+        np.testing.assert_allclose(Slug(light_speed=-4).light_direction_at(1.875),before,atol=1e-12)
+        for speed in (float('nan'),float('inf')):
+            with self.assertRaises(ValueError): Slug(light_speed=speed)
+
+    def test_rotating_light_reaches_flat_and_gouraud_materials(self):
+        shape=lambda ts:[(tuple((v.x,v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.rectangle,t.wrap,t.cache_key) for t in ts]
+        for shading in ('flat','gouraud'):
+            moving=Slug(shading=shading);fixed=Slug(shading=shading,light_speed=0)
+            a,b=moving.triangles(3.75),fixed.triangles(3.75)
+            self.assertEqual(shape(a),shape(b))
+            self.assertNotEqual([t.light*v.light for t in a for v in t.vertices],
+                                [t.light*v.light for t in b for v in t.vertices])
+
     def test_edge_on_gouraud_pose_keeps_rendering(self):
         from vibe3d import prepare_records, prepare_scene
+        fixed=Slug(light_speed=0)
         # A non-grid pose missed by the original 50 ms animation sweep.
         for seconds in (24.28820161262068,3486.6427095338463):
             # Keep the original quantized sliver that triggered the bug,
             # independent of later changes to the demo's default size.
-            triangles=self.slug.triangles(seconds,scale=.65)
+            triangles=fixed.triangles(seconds,scale=.65)
             records=pack_triangles(triangles)
             if RENDER_WIDTH==640:
                 self.assertTrue(any(t.gouraud and (r[0]&3)==0 for t,r in zip(triangles,records)))

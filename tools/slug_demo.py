@@ -18,6 +18,7 @@ from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
 DEFAULT_SCALE=.60
+CAMERA_PERIOD=30.
 
 
 def rotation(axis,angle):
@@ -36,7 +37,7 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.):
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
         self.lighting=lighting
@@ -45,6 +46,8 @@ class Slug:
         if not math.isfinite(floor_repeat) or floor_repeat<0: raise ValueError('floor repeat must be finite and nonnegative')
         self.floor_repeat=floor_repeat
         self.light_direction=tuple(light_direction)
+        if not math.isfinite(light_speed): raise ValueError('light speed must be finite')
+        self.light_speed=light_speed
         self.ambient,self.diffuse=ambient,diffuse
         # Validate even when lighting is disabled; configuration errors should
         # be caught before a UART connection or texture upload.
@@ -58,11 +61,17 @@ class Slug:
                           np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in mesh['uv']]))
                      for key,mesh in self.model['body'].items()}
 
-    def shade(self,world_points):
-        """Fixed world-space light: animated normals change, camera orbit does not."""
-        return face_light(world_points,self.light_direction,self.ambient,self.diffuse) if self.lighting else 1.
+    def light_direction_at(self,seconds):
+        """Rotate the initial world-space direction about +Z using elapsed time."""
+        angle=seconds*2*math.pi/CAMERA_PERIOD*self.light_speed
+        c,s=math.cos(angle),math.sin(angle)
+        x,y,z=self.light_direction
+        return (c*x-s*y,s*x+c*y,z)
 
-    def vertex_lighting(self,points,faces):
+    def shade(self,world_points,seconds=0.):
+        return face_light(world_points,self.light_direction_at(seconds),self.ambient,self.diffuse) if self.lighting else 1.
+
+    def vertex_lighting(self,points,faces,seconds=0.):
         # Area-weighted shared normals smooth lighting across UV seams without
         # smoothing the geometry. Recompute after skinning and nonuniform scale.
         normals=np.zeros_like(points)
@@ -70,7 +79,7 @@ class Slug:
         for corner in range(3): np.add.at(normals,faces[:,corner],face_normals)
         lengths=np.linalg.norm(normals,axis=1)
         normals/=np.maximum(lengths[:,None],1e-30)
-        light=np.array(self.light_direction); light/=np.linalg.norm(light)
+        light=np.array(self.light_direction_at(seconds)); light/=np.linalg.norm(light)
         return np.clip(self.ambient+self.diffuse*np.maximum(0,normals@light),0,1)
 
     def body_positions(self,seconds,lod):
@@ -86,7 +95,7 @@ class Slug:
     def triangles(self,seconds,lod=44,scale=DEFAULT_SCALE):
         # Natural model coordinates: +X is the head, +Z is up. Correct for
         # the 2.5:1 aspect of each render sample in 640x480 output.
-        azimuth=self.azimuth+seconds*2*math.pi/30; elevation=self.elevation
+        azimuth=self.azimuth+seconds*2*math.pi/CAMERA_PERIOD; elevation=self.elevation
         toward=np.array([math.cos(azimuth)*math.cos(elevation),math.sin(azimuth)*math.cos(elevation),math.sin(elevation)])
         right=np.cross([0,0,1],toward); right/=np.linalg.norm(right)
         up=np.cross(toward,right)
@@ -116,11 +125,11 @@ class Slug:
         ground_uv=[(u*self.floor_repeat,v*self.floor_repeat) if self.floor_repeat else atlas_uv(u,v,*GRASS_RECT)
                    for u,v in ((0,0),(1,0),(1,1),(0,1))]
         for face in ((0,1,2),(0,2,3)):
-            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform),wrap=GRASS_RECT if self.floor_repeat else None,cache_key=('ground',face))
+            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform,seconds),wrap=GRASS_RECT if self.floor_repeat else None,cache_key=('ground',face))
         _,_,faces,uvs=self.meshes[str(lod)]
         positions=self.body_positions(seconds,lod)
         gouraud=self.lighting and self.shading=="gouraud"
-        vertex_lights=self.vertex_lighting(positions*deform,faces) if gouraud else np.ones(len(positions))
+        vertex_lights=self.vertex_lighting(positions*deform,faces,seconds) if gouraud else np.ones(len(positions))
         body_camera=camera(positions)
         if np.all(body_camera[:,2]>=.1):
             sx=RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*body_camera[:,0]/body_camera[:,2]
@@ -136,9 +145,9 @@ class Slug:
             for i in np.flatnonzero(area<0):
                 vertices=tuple(Vertex(float(sx[v]),float(sy[v]),float(q[v]),float(u*q[v]/q[v]),float(w*q[v]/q[v]),float(vertex_lights[v]))
                                for v,(u,w) in zip(faces[i],uvs[i]))
-                triangles.append(Triangle(vertices,light=1. if gouraud else self.shade(positions[faces[i]]*deform),gouraud=gouraud,cache_key=('body',lod,int(i),0)))
+                triangles.append(Triangle(vertices,light=1. if gouraud else self.shade(positions[faces[i]]*deform,seconds),gouraud=gouraud,cache_key=('body',lod,int(i),0)))
         else:
-            for index,(face,uv) in enumerate(zip(faces,uvs)): emit(positions[face],uv,light=1. if gouraud else self.shade(positions[face]*deform),vertex_lights=vertex_lights[face] if gouraud else None,cache_key=('body',lod,index))
+            for index,(face,uv) in enumerate(zip(faces,uvs)): emit(positions[face],uv,light=1. if gouraud else self.shade(positions[face]*deform,seconds),vertex_lights=vertex_lights[face] if gouraud else None,cache_key=('body',lod,index))
         appendage_lod=self.appendage_lod
         for side in (-1,1):
             upper=(rotation(0,-side*.460194)@rotation(1,.306796))[:3,:3]
@@ -301,7 +310,8 @@ def main(argv=None):
     parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions across each floor axis; 0 disables wrapping (default 4)')
     parser.add_argument('--shading',choices=('flat','gouraud'),default='gouraud',help='body shading; default smooth vertex lighting')
     parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='ambient/diffuse lighting on body and ground (default on)')
-    parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='world-space direction toward the light; +X head, +Z up')
+    parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='initial world-space direction toward the light; +X head, +Z up')
+    parser.add_argument('--light-speed',type=float,default=-2.,help='light orbit speed relative to camera: -2 opposite at twice speed (default), 0 stationary')
     parser.add_argument('--ambient',type=float,default=.25,help='ambient light strength (default .25)')
     parser.add_argument('--diffuse',type=float,default=.75,help='directional light strength (default .75)')
     parser.add_argument('--transport',choices=('auto','stream','legacy'),default='auto',help='frame transfer protocol (default auto)')
@@ -314,7 +324,7 @@ def main(argv=None):
         parser.error('require finite positive fps, scale in (0,1.5], finite duration >=0')
     if args.profile_csv: args.profile=True
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat)
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed)
     except ValueError as error:
         parser.error(str(error))
     slug.appendage_lod=args.appendage_lod
