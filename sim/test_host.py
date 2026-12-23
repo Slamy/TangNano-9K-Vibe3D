@@ -5,11 +5,33 @@ import random
 import struct
 import sys
 import unittest
+from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from vibe3d import *
 from serial_demo import cube, clip_polygon
 
 class ProtocolTests(unittest.TestCase):
+    def test_client_hello_atlas_and_legacy_firmware(self):
+        for count,features in ((1,31),(3,15)):
+            serial_port=Mock()
+            hello=bytes((0,1,64,count))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1800,2000)
+            with patch.dict(sys.modules,{'serial':Mock(Serial=Mock(return_value=serial_port))}):
+                with patch.object(Client,'command',side_effect=(hello,b'\0'+struct.pack('<H',features))):
+                    with Client('test') as client:
+                        self.assertEqual(client.capabilities['width'],RENDER_WIDTH)
+                        self.assertEqual(client.get_features(),features)
+                        if count==3:
+                            with self.assertRaisesRegex(RuntimeError,'indexed atlas requires'):
+                                client.upload_atlas(bytes(20480),bytes(512))
+            serial_port.close.assert_called_once()
+        for hello in (bytes(15),bytes((0,1,64,2))+bytes(12)):
+            serial_port=Mock()
+            with patch.dict(sys.modules,{'serial':Mock(Serial=Mock(return_value=serial_port))}):
+                with patch.object(Client,'command',return_value=hello):
+                    with self.assertRaisesRegex(ValueError,'unsupported FPGA capabilities'):
+                        Client('test')
+            serial_port.close.assert_called_once()
+
     def test_roundtrip(self):
         rng=random.Random(741)
         for size in range(257):
@@ -76,7 +98,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_primitive_flags(self):
         vertices=(Vertex(1,2,.2,0,0),Vertex(31,2,.2,1,0),Vertex(1,22,.2,0,1))
-        self.assertEqual(pack_triangles([Triangle(vertices,1,True,True)])[0][:2],b'\x01\x03')
+        self.assertEqual(pack_triangles([Triangle(vertices,0,True,True)])[0][:2],b'\x00\x03')
         self.assertEqual(pack_triangles([Triangle(vertices)])[0][:2],b'\x00\x00')
         with self.assertRaises(ValueError):
             pack_triangles([Triangle((vertices[0],vertices[2],vertices[1]),rectangle=True)])
@@ -131,7 +153,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_material_descriptors(self):
         vertices=(Vertex(1,2,.2),Vertex(31,2,.2),Vertex(1,22,.2))
-        for texture in (None,0,1,2):
+        for texture in (None,0):
             for level in range(129):
                 tri=Triangle(vertices,texture,color=0xf81f,light=level/128)
                 raw=pack_triangles([tri])[0]
@@ -170,6 +192,31 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(any(t.light<1 for t in triangles))
         prepare_scene(triangles)
 
+    def test_indexed_atlas_upload(self):
+        indices=bytes(range(256))*80
+        palette=struct.pack('<256H',*range(256))
+        client=Client.__new__(Client); client._features=31; calls=[]
+        client.command=lambda op,payload: calls.append((op,payload))
+        client.upload_atlas(indices,palette)
+        self.assertEqual(len(calls),85)
+        assembled=[bytearray(20480),bytearray(512)]
+        for op,payload in calls:
+            self.assertEqual(op,WRITE_TEXTURE)
+            self.assertLessEqual(len(payload),256)
+            target,offset,count=struct.unpack_from('<BHB',payload)
+            stride=2 if target else 1
+            self.assertEqual(len(payload),4+count*stride)
+            assembled[target][offset*stride:(offset+count)*stride]=payload[4:]
+        self.assertEqual(assembled,[indices,palette])
+        for a,p in ((indices[:-1],palette),(indices,palette[:-1])):
+            with self.assertRaises(ValueError): client.upload_atlas(a,p)
+        client._features=15
+        client.command=lambda *args: self.fail('reject old firmware before texture upload')
+        with self.assertRaises(RuntimeError): client.upload_atlas(indices,palette)
+        vertices=(Vertex(1,2,.2),Vertex(31,2,.2),Vertex(1,22,.2))
+        for material in (1,2):
+            with self.assertRaises(ValueError): pack_triangles([Triangle(vertices,material)])
+
     def test_feature_negotiation(self):
         for supported in (False,True):
             client=Client.__new__(Client); client._features=None; calls=[]
@@ -199,7 +246,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertTrue(all(x>=0 for x,y in polygon))
         self.assertEqual(len(polygon),4)
     def test_prepared_scene_submission(self):
-        client=Client.__new__(Client); client._features=7; client.capabilities={'baud':3000000}; calls=[]
+        client=Client.__new__(Client); client._features=31; client.capabilities={'baud':3000000}; calls=[]
         def command(op,payload=b''):
             calls.append((op,payload))
             return b'\0'+struct.pack('<HHH',7,1200,123) if op==PRESENT else b'\0'

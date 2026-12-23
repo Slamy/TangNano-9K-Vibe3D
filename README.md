@@ -2,7 +2,7 @@
 
 SystemVerilog for the **GW1NR-LV9QN88PC6/I5 (GW1NR-9C)**. A host sends projected textured triangles over the board's USB-UART. The host performs triangle setup and vertical binning. The FPGA performs coverage evaluation, perspective-correct texturing and depth testing, then emits **640×480p60 HDMI (VGA timing)** with 640 independently rendered horizontal samples.
 
-There is **no framebuffer** or external-memory controller. Pixel storage consists of two RGB565 color scanlines and one inverse-depth scanline. There are **64 triangles per scene and three persistent 64×64 RGB565 texture slots**. Textures are not double-buffered; uploads to an in-use slot may tear. Scene changes are staged and applied during vertical blank.
+There is **no framebuffer** or external-memory controller. Pixel storage consists of two RGB565 color scanlines and one inverse-depth scanline. There are **64 triangles per scene and one persistent 128×160 indexed texture atlas and a shared 256-entry RGB565 palette**. Atlas indices and palette are not double-buffered; uploads while rendering may tear. Scene changes are staged and applied during vertical blank.
 
 The standalone FPGA cube has been removed. Reset produces a black screen until the host presents a scene. The Python demo uploads textures once and handles cube transforms, clipping and projection on the PC.
 
@@ -25,15 +25,16 @@ python3 tools/serial_demo.py --port /dev/ttyUSB1 --duration 20
 python3 tools/serial_demo.py --port /dev/ttyUSB1 --texture first.png --texture second.png --texture third.png
 ```
 
-Images are converted to 64×64 RGB565. The demo prints actual scene updates per second and rendering cost. Animation uses elapsed time. **HDMI refresh remains 60 Hz; scene update rate depends on serial bandwidth, triangle count, validation and USB latency.** At 8N1, 3 Mbaud carries at most 300,000 bytes/s before protocol overhead; 64 prepared triangles require 6,144 descriptor bytes plus 484 bytes for bin uploads. A 44-primitive scene carries about 4.7 KB of descriptors and bins, taking at least 15.7 ms on the wire at 3 Mbaud, versus 47 ms at 1 Mbaud; command acknowledgements, descriptor upload, validation and vertical-blank waiting add to that. The most recently accepted scene is redrawn between updates.
+The cube demo packs up to three 64×64 images into atlas regions and quantizes their shared palette on the host. The demo prints actual scene updates per second and rendering cost. Animation uses elapsed time. **HDMI refresh remains 60 Hz; scene update rate depends on serial bandwidth, triangle count, validation and USB latency.** At 8N1, 3 Mbaud carries at most 300,000 bytes/s before protocol overhead; 64 prepared triangles require 6,144 descriptor bytes plus 484 bytes for bin uploads. A 44-primitive scene carries about 4.7 KB of descriptors and bins, taking at least 15.7 ms on the wire at 3 Mbaud, versus 47 ms at 1 Mbaud; command acknowledgements, descriptor upload, validation and vertical-blank waiting add to that. The most recently accepted scene is redrawn between updates.
 
 `make gowin` uses Gowin EDA at `/opt/GOWIN/IDE` and a working license. Override the installation with `GOWIN_HOME=/path/to/IDE`. The wrapper forces Qt's `offscreen` mode, selects Gowin's Qt plugins/libraries and preloads system FreeType on this Linux installation. You can also open `vibe3d.gprj` in Gowin EDA. The generated bitstream is `impl/pnr/vibe3d.fs`; `make program` loads it into SRAM with openFPGALoader. Programming is separate from building.
 
 LED 0 indicates renderer readiness, LED 1 is a latched render/deadline fault, and LED 2 is a heartbeat. The button on pin 4 resets the design and clears serial/scene state. Texture RAM contents survive a button reset; power-up/programming initializes diagnostic textures.
 
-The current host-prepared placed build uses **6,315 / 8,640 logic resources**, **26 / 26 block RAMs** and **5.75 / 10 DSP resources** (including three 9×9 lighting multipliers), and **5,816 / 6,693 registers**. Timing passes at 63 MHz rendering, 25.2 MHz pixels and 126 MHz serialization, with zero setup/hold violations; minimum reported setup slack is **+0.068 ns**. Recovery, removal and pulse-width checks also pass. The measured render-domain Fmax is 63.270 MHz. The updated bitstream still needs board verification.
+The current host-prepared placed build uses **6,261 / 8,640 logic resources**, **25 / 26 block RAMs** and **5.75 / 10 DSP resources** (including three 9×9 lighting multipliers), and **5,813 / 6,693 registers**. Timing passes at 63 MHz rendering, 25.2 MHz pixels and 126 MHz serialization, with zero setup/hold violations; minimum reported setup slack is **+1.489 ns**. Recovery, removal and pulse-width checks also pass. The measured render-domain Fmax is 69.520 MHz. The updated bitstream still needs board verification.
 
 The renderer uses a fixed width of 640 pixels. The client checks the width reported by HELLO before uploading a scene.
+
 
 ## PS1Slug showcase
 
@@ -45,11 +46,11 @@ make program
 python3 tools/slug_demo.py --port /dev/ttyUSB1
 ```
 
-This is an animated character showcase: the host applies the original three-joint skin, breathing/stretching and pupil blinks, then clips and projects geometry. The original leopard skin is reduced to 64×64 with approximate static lighting. Camera-facing eyes retain their transparent outline. Separate raised pupil meshes face the model's +X (head) direction, use back-face culling and the scanline depth buffer; they are not painted into the eye texture.
+This is an animated character showcase: the host applies the original three-joint skin, breathing/stretching and pupil blinks, then clips and projects geometry. The original 128×128 leopard skin retains every source pixel at RGB565 precision. The host calculates per-face lighting without baking it into the palette. Lighting is enabled by default on the body and ground, using ambient `.25` plus diffuse `.75` from world-space direction `(.6,-.8,1)`. It follows the animated surface normals and stays fixed as the camera orbits. Use `--no-lighting` for full-bright textures, or set `--light-direction X Y Z --ambient A --diffuse D`; +X points toward the head and +Z is up. Eye whites retain their original baked sprite shading; stalks and pupils remain solid black. These controls need no FPGA rebuild or additional descriptor bytes. Camera-facing eyes retain their transparent outline. Separate raised pupil meshes face the model's +X (head) direction, use back-face culling and the scanline depth buffer; they are not painted into the eye texture.
 
 The default body now uses **all 44 original triangles**, original UV coordinates and skin weights. The camera makes a level orbit around the slug with world +Z up; the ground stays at Z=0. The host prepares all edge equations, fixed-point intersection coefficients, attribute gradients and bin masks. The FPGA corrects edge estimates against exact integer equations; no divider is instantiated in the hardware build. This requires rebuilding and programming the updated bitstream.
 
-Body detail and appendage detail are independent. `--lod 12`, `16`, `20`, `24` or `32` selects a reduced body. `--appendage-lod 20` (default) retains one two-triangle ribbon per stalk and raised six-sided pupils made from four triangles; `32` uses four-sided stalks and pupil cones; `44` selects the original stalk/pupil meshes. Higher appendage settings can exceed the 64-primitive or scanline limits. The demo now keeps the requested body detail on a budget rejection and reports an error. Use `--adaptive` to explicitly allow falling back to lower body LODs or a smaller size. Stalks use solid white material with host-calculated ambient/diffuse gray shading. Pupils use opaque solid black, with their silhouette defined by geometry. Both bypass texture sampling and UV setup, eliminating atlas bleeding. The coarse pupil previously used two texture-masked faces; preserving a rounded outline without that mask now takes four solid faces per pupil. This adds descriptors when the pupils are visible, so UART traffic can increase despite less UV work on the FPGA. Eye whites remain camera-facing sprites; pupil meshes keep their head-facing orientation as the camera orbits. The FPGA keeps displaying the last accepted scene. More geometry increases UART traffic and may lower scene update rate; HDMI refresh stays at 60 Hz.
+Body detail and appendage detail are independent. `--lod 12`, `16`, `20`, `24` or `32` selects a reduced body. `--appendage-lod 20` (default) retains one two-triangle ribbon per stalk and raised six-sided pupils made from four triangles; `32` uses four-sided stalks and pupil cones; `44` selects the original stalk/pupil meshes. Higher appendage settings can exceed the 64-primitive or scanline limits. The demo now keeps the requested body detail on a budget rejection and reports an error. Use `--adaptive` to explicitly allow falling back to lower body LODs or a smaller size. Stalks and pupils use opaque solid black; pupil silhouettes are defined by geometry. Both bypass texture sampling and UV setup, eliminating atlas bleeding. The coarse pupil previously used two texture-masked faces; preserving a rounded outline without that mask now takes four solid faces per pupil. This adds descriptors when the pupils are visible, so UART traffic can increase despite less UV work on the FPGA. Eye whites remain camera-facing sprites; pupil meshes keep their head-facing orientation as the camera orbits. The FPGA keeps displaying the last accepted scene. More geometry increases UART traffic and may lower scene update rate; HDMI refresh stays at 60 Hz.
 
 ```sh
 python3 tools/slug_demo.py --preview build/slug.png
@@ -72,10 +73,11 @@ The demo prepares the next scene on a worker while the current scene is being su
 ```python
 import sys
 sys.path.insert(0, 'tools')
-from vibe3d import Client, Triangle, Vertex, image_texture
+from vibe3d import Client, Triangle, Vertex
+from atlas import image_atlas
 
 with Client('/dev/ttyUSB1') as fpga:
-    fpga.upload_texture(0, image_texture('texture.png'))
+    fpga.upload_atlas(*image_atlas('atlas.png'))
     result = fpga.present([
         Triangle((Vertex(100, 100, 0.2, 0, 0),
                   Vertex(300, 100, 0.1, 1, 0),
@@ -85,7 +87,7 @@ with Client('/dev/ttyUSB1') as fpga:
     # fpga.clear() presents an empty scene.
 ```
 
-Triangles can use a texture slot or a solid RGB565 color, and both accept the same per-face `light` multiplier in `[0,1]`. Defaults preserve full brightness and existing textured scenes. Compute ambient/diffuse lighting on the host from the face's world- or camera-space points before projection:
+Triangles can use the atlas (`texture=0`) or a solid RGB565 color, and both accept the same per-face `light` multiplier in `[0,1]`. Defaults select full brightness. Compute ambient/diffuse lighting on the host from the face's world- or camera-space points before projection:
 
 ```python
 from vibe3d import Triangle, Vertex, face_light
@@ -107,7 +109,7 @@ To see lit textured and solid faces in one scene:
 python3 tools/serial_demo.py --port /dev/ttyUSB1 --lighting --materials mixed
 ```
 
-`--materials solid` selects all solid faces; `textured` is the default. The cube calculates lighting per original face before clipping. Solid triangles skip UV setup and texture reads, retaining perspective-correct depth testing. Color-key transparency tests the original texture texel or solid base color **before** lighting: a visible sample shaded to black still writes color and depth. The material is held by the span engine until its twelve-clock shader drain completes; no additional block RAM or descriptor bytes are needed. Material scenes require feature bit 3, and the client rejects old firmware before upload. Rebuild and program the matching FPGA bitstream.
+`--materials solid` selects all solid faces; `textured` is the default. The cube calculates lighting per original face before clipping. Solid triangles skip UV setup and use their base colour while retaining perspective-correct depth testing. Color-key transparency tests the original texture texel or solid base color **before** lighting: a visible sample shaded to black still writes color and depth. The material is held by the span engine until its twelve-clock shader drain completes; no additional block RAM or descriptor bytes are needed. Material scenes require feature bit 3, and the client rejects old firmware before upload. Rebuild and program the matching FPGA bitstream.
 
 `Vertex` contains screen X/Y in stored pixel samples, positive inverse camera depth, and normalized U/V. The client applies one common inverse-depth scale to the entire scene, quantizes coordinates, normalizes winding and packs vertices. It checks the resulting Q30 gradients too: nearly edge-on triangles can overflow even with valid vertices. When needed, the client reduces the common q/uq/vq scale and requantizes the whole scene, preserving perspective and relative depth. Scenes that cannot fit both depth and gradient precision fail on the host before submission. Low-level callers must clip to the viewport themselves. The cube demo includes near-plane and viewport polygon clipping; screen clipping interpolates q/uq/vq to preserve perspective.
 
@@ -134,12 +136,13 @@ Accepted scenes switch banks, bins and background during vertical blank, before 
 | Two parity-banked color scanlines | 4 |
 | One parity-banked depth scanline | 2 |
 | Reciprocal table | 1 |
-| Three persistent textures | 12 |
+| Atlas indices (20 KiB, five explicit banks) | 10 |
+| Shared RGB565 palette (256 entries) | 1 |
 | Two descriptor banks | 6 |
 | Both scenes' bin masks | 1 |
-| **Total** | **26 / 26** |
+| **Total** | **25 / 26** |
 
-Explicit 512-word descriptor banks avoid rounding the compact storage to a larger power of two. Packet payload storage uses distributed RAM. Texture RAM has separate read/write ports, so uploads do not stall rasterization. The two PLLs generate 126 MHz serialization / 25.2 MHz pixels and an independent 63 MHz render clock. Existing toggle synchronizers and stable-payload constraints handle the pixel/render crossing; UART RX has a two-flop synchronizer. No blanket inter-clock timing exceptions are used.
+Explicit 512-word descriptor banks avoid rounding the compact storage to a larger power of two. Packet payload storage uses distributed RAM. Atlas and palette RAM have separate read/write ports, so uploads do not stall rasterization. The palette lookup occupies an existing pipeline register stage; throughput remains one pixel per clock and the shader drain remains twelve clocks. The two PLLs generate 126 MHz serialization / 25.2 MHz pixels and an independent 63 MHz render clock. Existing toggle synchronizers and stable-payload constraints handle the pixel/render crossing; UART RX has a two-flop synchronizer. No blanket inter-clock timing exceptions are used.
 
 ## Wire protocol, version 1
 
@@ -168,7 +171,7 @@ Response opcode is request opcode OR 0x80; sequence matches the request. The fir
 | 0x15 | WRITE_BINS | Offset u8, count u8, then count u16 masks |
 | 0x12 | PRESENT | Empty; response waits for validation and frame-boundary switch |
 | 0x13 | ABORT_SCENE | Empty |
-| 0x20 | WRITE_TEXTURE | Slot u8, texel offset u16, count u8, then count RGB565 u16 values |
+| 0x20 | WRITE_TEXTURE | Target u8 (0 indices, 1 palette), offset u16, count u8, then count u8 indices or RGB565 u16 entries |
 
 `DRAW_PREPARED` uploads one or two **96-byte descriptors**, each containing 24 little-endian 32-bit words. `WRITE_BINS` uploads host-computed candidate masks before `PRESENT`. The old vertex-upload opcode 0x11 is unsupported; the client requires feature bit 2 and reports a rebuild requirement before sending a scene to old firmware. Packet framing and protocol version remain 1.
 
@@ -180,23 +183,25 @@ Response opcode is request opcode OR 0x80; sequence matches the request. The fir
 | 5, 7, 9 | Edge A/B, packed signed 16-bit |
 | 6, 8, 10 | Biased signed edge constant C |
 | 11–16 | Signed gradients gx/gy for q, uq, vq, in Q30; solid materials reuse word 13 low 16 bits for RGB565 color and ignore UV gradients |
-| 17 | Material ID bits 0–1 (0–2 texture slots, 3 solid), color key bit 2, rectangle bit 3, rectangle xmin bits 4–13 and xmax bits 14–23, lighting code bits 24–31 |
+| 17 | Material ID bits 0–1 (0 atlas, 3 solid; 1–2 reserved), color key bit 2, rectangle bit 3, rectangle xmin bits 4–13 and xmax bits 14–23, lighting code bits 24–31 |
 | 18–23 | Edge pairs: slope in signed bits 0–26 and first-line low 5 bits in 27–31; origin in signed bits 0–27 and first-line high 4 bits in 28–31. Coefficients use Q16. |
 
 
 The lighting code is zero for full brightness; codes 1–128 select gain `(code-1)/128`. Codes 129–255 are rejected. Solid materials use word 13 low 16 bits for their base color and only interpolate q; the host emits zero UV origins.
 
-For rectangles, the host validates top-left, top-right and bottom-left vertices at constant depth and prepares the same attribute planes. Coverage includes top/left sample centers and excludes bottom/right. It consumes one descriptor and skips edge-intersection calculations. The Python API remains `Triangle(vertices, texture=1, color_key=True, rectangle=True)`.
+For rectangles, the host validates top-left, top-right and bottom-left vertices at constant depth and prepares the same attribute planes. Coverage includes top/left sample centers and excludes bottom/right. It consumes one descriptor and skips edge-intersection calculations. The Python API remains `Triangle(vertices, texture=0, color_key=True, rectangle=True)`.
 
 `WRITE_BINS` contains offset u8, count u8 (1–127), and count little-endian u16 words; offset+count must not exceed 240. Four words form a 64-bit candidate mask for each of sixty eight-line bands, in submission order. BEGIN clears these masks. The client uploads all 240 words after descriptors; mask bits may only reference submitted descriptors. Failed descriptor or bin uploads poison the staged scene.
-Color-keyed zero texels suppress **both color and depth writes**. Zero remains opaque black when keying is disabled. Slug pupils use opaque solid RGB565 black `0x0000`; they have no texture or color key. Eye-white sprites retain texture transparency. The third texture slot remains in use for grass, so converting the appendages does not free a block-RAM texture slot. The client negotiates `GET_FEATURES` before sending keyed/rectangle primitives and explains when the FPGA needs an update. Opaque triangle clients remain compatible with the earlier bitstream.
+Color-keyed zero texels suppress **both color and depth writes**. Zero remains opaque black when keying is disabled. Slug pupils use opaque solid RGB565 black `0x0000`; they have no texture or color key. Eye-white sprites retain texture transparency. The skin, eye sprite and grass share one atlas and palette. The client negotiates `GET_FEATURES` before sending keyed/rectangle primitives and explains when the FPGA needs an update. Atlas clients require feature bit 4 before any upload or scene submission. Rebuild and program matching firmware; the old RGB565 slot upload format is unsupported.
 
-Textures are row-major 64×64, top-left origin, U increasing right and V increasing down. Each write carries 1–126 texels and stays within one slot. Texture writes may target an active slot and persist across scene changes. The FPGA does not retain extra texture copies.
+The atlas is row-major 128×160 with one byte per texel, top-left origin, U increasing right and V increasing down. UVs are normalized over the entire atlas; the host packs tiles and remaps UVs, keeping endpoints inside each tile. There is no per-triangle texture rectangle or FPGA atlas packing. The slug skin occupies `(0,0,128,128)`, eyes `(0,128,32,32)`, grass `(32,128,64,16)`. The atlas uses 237 colours, preserving all 213 RGB565 skin colours; palette lookup precedes transparency and lighting. Index zero is not intrinsically transparent: RGB565 zero is the keyed colour.
+
+Index writes carry 1–252 bytes and must remain within 20,480 texels. Palette writes carry 1–126 RGB565 entries and must remain within 256 entries. Both reject zero counts, wrong lengths and end overruns before writing RAM. `Client.upload_atlas(indices, palette)` uploads the palette and indices once (20,992 data bytes, 85 commands), and textures persist across scene changes. This replaces three 8,192-byte texture uploads; per-frame descriptor traffic is unchanged.
 
 All responses below include status as byte zero:
 
-- **GET_FEATURES**, 3 bytes: status u8, feature mask u16. Bit 0 = RGB565-zero color key; bit 1 = rectangle primitive; bit 2 = host-prepared descriptor/bin uploads; bit 3 = solid materials and per-face lighting. Older firmware returns unknown-command status.
-- **HELLO**, 16 bytes: status u8, version u8, capacity u8, texture slots u8, width u16, height u16, baud u32, line limit u16, physical line clocks u16.
+- **GET_FEATURES**, 3 bytes: status u8, feature mask u16. Bit 0 = RGB565-zero color key; bit 1 = rectangle primitive; bit 2 = host-prepared descriptor/bin uploads; bit 3 = solid materials and per-face lighting; bit 4 = indexed 128×160 atlas and palette upload contract. Older firmware returns unknown-command status.
+- **HELLO**, 16 bytes: status u8, version u8, capacity u8, atlas count u8 (1), width u16, height u16, baud u32, line limit u16, physical line clocks u16.
 - **GET_STATUS**, 14 bytes: status u8, active generation u16, flags u8, staged triangle count u8, active predicted maximum u16, busiest validation line u16, measured rendering maximum u16, deadline fault u8, protocol error count u16. Flag bits 0/1/2 mean active scene / building scene / poisoned scene.
 - **Successful PRESENT**, 7 bytes: status u8, active generation u16, predicted maximum u16, busiest line u16.
 - **Rejected PRESENT**, 5 bytes: status 6 u8, predicted maximum u16, busiest line u16.
@@ -206,7 +211,7 @@ Status values: 0 success, 1 unknown command, 2 invalid payload, 3 no usable stag
 
 ## Verification
 
-`make test` runs divider, depth/texture pipeline and TMDS unit tests; Gowin's OSER10 model; a receiver-style HDMI packet/pixel decoder; Python protocol/client and slug asset/animation tests; and UART-to-video integration through actual serialized bits. The UART integration covers all three texture uploads, retries, corrupted/truncated packets, scene commits, 64 descriptors across all RAM banks, over-budget rejection, invalid attributes, depth ordering, keyed transparency without depth writes, rectangle coverage/UV planes, mixed textured/solid materials, all lighting extremes, transparency before lighting, feature negotiation, randomized triangles, viewport boundaries and extreme depth range. Rendered frames are compared pixel-for-pixel against an independent edge-function software rasterizer. Accepted rendering cost is checked against the validator's bound. Short scene runs sweep all fourteen relative pixel/render clock phases and fractional UART bit periods around the nominal 21 render clocks (±1.6% baud variation). Scene switches must occur in raster vertical blank, and the first complete frame after each switch is checked. Forced renderer starvation and reset recovery are tested too.
+`make test` runs divider, depth/texture pipeline and TMDS unit tests; Gowin's OSER10 model; a receiver-style HDMI packet/pixel decoder; Python protocol/client and slug asset/animation tests; and UART-to-video integration through actual serialized bits. The UART integration covers atlas/palette uploads and their bounds, retries, corrupted/truncated packets, scene commits, 64 descriptors across all RAM banks, over-budget rejection, invalid attributes, depth ordering, keyed transparency without depth writes, rectangle coverage/UV planes, mixed textured/solid materials, all lighting extremes, transparency before lighting, feature negotiation, randomized triangles, viewport boundaries and extreme depth range. Rendered frames are compared pixel-for-pixel against an independent edge-function software rasterizer. Accepted rendering cost is checked against the validator's bound. Short scene runs sweep all fourteen relative pixel/render clock phases and fractional UART bit periods around the nominal 21 render clocks (±1.6% baud variation). Scene switches must occur in raster vertical blank, and the first complete frame after each switch is checked. Forced renderer starvation and reset recovery are tested too.
 
 Logs and generated references are under `build/`. `make host` runs Python tests alone, including 51,200 cube poses with subframe angular steps; `make precision` reproduces an overflowing raw triangle and verifies four corrected poses against RTL and software rasterization; `make serial` runs the UART integration and phase sweep. `make lint` uses Gowin primitive declarations. `make synth` supplies supplementary Yosys synthesis; Gowin's placed reports in `impl/pnr/` determine actual resource usage and timing. Gowin uses its native GowinSynthesis engine, timing-prioritized placement (option 2), and routing option 1. Select the same options for a GUI build, or run the supplied Tcl script. The clock constraints remain unchanged. `make gowin` checks the placed timing report and fails if setup, hold, recovery, removal or pulse-width checks fail, even if Gowin emitted a bitstream.
 

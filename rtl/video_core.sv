@@ -47,7 +47,7 @@ module video_core #(parameter UART_BAUD=3000000) (
     wire [7:0] bin_address;
     wire [15:0] bin_data, background;
     wire texture_write;
-    wire [13:0] texture_address;
+    wire [15:0] texture_address;
     wire [15:0] texture_data;
     assign geometry_ready=1'b1;
     scene #(.BAUD(UART_BAUD)) commands (

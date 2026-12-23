@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import xml.etree.ElementTree as ET
 import numpy as np
-from PIL import Image
 
 
 def simplify(mesh, target):
@@ -94,7 +93,6 @@ def main():
     vertices=geo.find('c:vertices/c:input',ns).get('source')[1:]
     positions=arrays[vertices]; faces=corners[:,:,inputs['VERTEX'][0]]
     uv=arrays[inputs['TEXCOORD'][1]][corners[:,:,inputs['TEXCOORD'][0]]].copy(); uv[:,:,1]=1-uv[:,:,1]
-    normals=arrays[inputs['NORMAL'][1]][corners[:,:,inputs['NORMAL'][0]]]
     skin=root.find(".//c:controller[@id='Armature_SlugBody-skin']/c:skin",ns); sa=sources(skin)
     vw=skin.find('c:vertex_weights',ns); values=np.array([int(v) for v in vw.find('c:v',ns).text.split()]).reshape(-1,2)
     counts=[int(v) for v in vw.find('c:vcount',ns).text.split()]; weights=np.zeros((len(positions),3)); cursor=0
@@ -113,36 +111,14 @@ def main():
             'joints':names,'local':local,'inverse_bind':sa['Armature_SlugBody-skin-bind_poses'].reshape(3,4,4).tolist(),
             'stalk':ply(source/'meshes/slugUpTentacle.ply'),'pupil':ply(source/'meshes/slugPupil.ply')}
     (out/'model.json').write_text(json.dumps(result,separators=(',',':'))+'\n')
-    original=Image.open(source/'textures/texture_leopardslug_8bpp.png').convert('RGB').resize((64,64),Image.Resampling.LANCZOS)
-    image=np.array(original,dtype=float); lighting=np.ones((64,64))*.8
-    light=np.array([.2,-.4,1.]); light/=np.linalg.norm(light)
-    for faceuv,facenormal in zip(uv,normals):
-        a,b,c=faceuv*64
-        matrix=np.column_stack((b-a,c-a))
-        if abs(np.linalg.det(matrix))<1e-9: continue
-        for y in range(max(0,int(min(a[1],b[1],c[1]))),min(64,int(max(a[1],b[1],c[1]))+1)):
-            for x in range(max(0,int(min(a[0],b[0],c[0]))),min(64,int(max(a[0],b[0],c[0]))+1)):
-                t,s=np.linalg.solve(matrix,np.array([x+.5,y+.5])-a)
-                if min(t,s,1-t-s)>=-.02:
-                    normal=(1-t-s)*facenormal[0]+t*facenormal[1]+s*facenormal[2]
-                    lighting[y,x]=.58+.42*max(0,normal@light)
-    Image.fromarray(np.uint8(np.clip(image*lighting[:,:,None],0,255))).save(out/'body.png')
-    eye=Image.open(source/'textures/billboard_eye_4bpp.png'); mask=np.array(eye)==0
-    rgba=np.array(eye.convert('RGBA')); rgba[mask]=0
-    Image.fromarray(rgba).resize((64,64),Image.Resampling.NEAREST).save(out/'eye.png')
-    palette=np.tile(np.repeat(np.arange(16,dtype=np.uint8)*17,4)[None,:,None],(64,1,3))
-    # Upper half: near-black keyed pupil disk, inscribed in the two-face
-    # diamond. Lower half: opaque grayscale swatches for stalks/full pupils.
-    yy,xx=np.mgrid[:32,:64]
-    disk=((xx+.5-32)/64)**2+((yy+.5-16)/32)**2<=.125
-    palette[:32]=0; palette[:32,:,2][disk]=8
-    Image.fromarray(palette).save(out/'palette.png')
+    from atlas import slug_atlas
+    slug_atlas(source/'textures',out)
     files=['meshes/ps1slug_onlyModel.dae','meshes/slugUpTentacle.ply','meshes/slugPupil.ply',
            'textures/texture_leopardslug_8bpp.png','textures/billboard_eye_4bpp.png']
     (out/'SOURCE.md').write_text('# PS1Slug showcase assets\n\nConverted from the user’s PS1Slug project. Original artwork remains the property of its author.\n'
-        'Body: 44/32/24/20/16/12 triangle LODs, original skin weights and corner UVs; static diffuse lighting baked into the 64×64 texture. '
-        'Eye: original palette index zero made transparent, scaled to 64×64. Stalk and pupil: original PLY meshes; runtime reduces radial segments for medium LODs. For LODs 20 and below, stalks use two-triangle ribbons and each pupil uses a six-sided, four-triangle raised ridge. All stalks and pupils use solid materials; stalk lighting is calculated on the host and pupils are opaque black. '
-        'Palette: legacy grayscale/pupil-mask data is retained in the converted asset; the runtime uses this texture slot only for its generated grass region. No game code, audio or disc image included.\n\nRebuild: `make slug-assets PS1SLUG_SOURCE=/path/to/PS1Slug`\n\nSource SHA-256:\n\n'+''.join(f'- `{name}`: `{hashlib.sha256((source/name).read_bytes()).hexdigest()}`\n' for name in files))
+        'Body: 44/32/24/20/16/12 triangle LODs, original skin weights and corner UVs; original 128×128 skin retained at full resolution and original RGB565 colours in an indexed 128×160 atlas. '
+        'Eye: original 32×32 sprite, palette index zero made transparent. Stalk and pupil: original PLY meshes; runtime reduces radial segments for medium LODs. For LODs 20 and below, stalks use two-triangle ribbons and each pupil uses a six-sided, four-triangle raised ridge. All stalks and pupils use solid materials; stalks and pupils are opaque black. '
+        'Atlas: shared 256-entry RGB565 palette, full-resolution skin, eye sprite and eight generated grass shades. No game code, audio or disc image included.\n\nRebuild: `make slug-assets PS1SLUG_SOURCE=/path/to/PS1Slug`\n\nSource SHA-256:\n\n'+''.join(f'- `{name}`: `{hashlib.sha256((source/name).read_bytes()).hexdigest()}`\n' for name in files))
     print(f'Converted slug assets to {out}')
 
 if __name__=='__main__': main()

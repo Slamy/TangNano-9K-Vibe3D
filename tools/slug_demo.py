@@ -6,12 +6,11 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-import struct
 import time
 import numpy as np
-from PIL import Image
-from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, face_light, Triangle, Vertex, image_texture, PreparedScene, prepare_scene
+from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, face_light, Triangle, Vertex, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
+from atlas import uv as atlas_uv, decode as decode_atlas
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
@@ -33,9 +32,15 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75):
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
+        self.lighting=lighting
+        self.light_direction=tuple(light_direction)
+        self.ambient,self.diffuse=ambient,diffuse
+        # Validate even when lighting is disabled; configuration errors should
+        # be caught before a UART connection or texture upload.
+        face_light(((0,0,0),(1,0,0),(0,1,0)),self.light_direction,ambient,diffuse)
         self.assets=Path(assets)
         self.model=json.loads((self.assets/'model.json').read_text())
         self.local=np.array(self.model['local'])
@@ -43,6 +48,10 @@ class Slug:
         self.meshes={key:(np.c_[mesh['positions'],np.ones(len(mesh['positions']))],
                           np.array(mesh['weights']),np.array(mesh['faces']),np.array(mesh['uv']))
                      for key,mesh in self.model['body'].items()}
+
+    def shade(self,world_points):
+        """Fixed world-space light: animated normals change, camera orbit does not."""
+        return face_light(world_points,self.light_direction,self.ambient,self.diffuse) if self.lighting else 1.
 
     def body_positions(self,seconds,lod):
         points,weights,_,_=self.meshes[str(lod)]
@@ -84,10 +93,11 @@ class Slug:
                 vertices=tuple(Vertex(x,y,q,uq/q,vq/q) for x,y,q,uq,vq in (polygon[0],polygon[i],polygon[i+1]))
                 triangles.append(Triangle(vertices,texture,key,color=color,light=light))
         ground=np.array([[-14,-9,0],[4,-9,0],[4,9,0],[-14,9,0]],dtype=float)/deform
-        ground_uv=((.01,.51),(.99,.51),(.99,.74),(.01,.74))
+        ground_uv=[atlas_uv(u,v,32,128,64,16) for u,v in ((0,0),(1,0),(1,1),(0,1))]
         for face in ((0,1,2),(0,2,3)):
-            emit(ground[list(face)],[ground_uv[i] for i in face],2,False,False)
+            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform))
         _,_,faces,uvs=self.meshes[str(lod)]
+        uvs=np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in uvs])
         positions=self.body_positions(seconds,lod)
         body_camera=camera(positions)
         if np.all(body_camera[:,2]>=.1):
@@ -104,9 +114,9 @@ class Slug:
             for i in np.flatnonzero(area<0):
                 vertices=tuple(Vertex(float(sx[v]),float(sy[v]),float(q[v]),float(u*q[v]/q[v]),float(w*q[v]/q[v]))
                                for v,(u,w) in zip(faces[i],uvs[i]))
-                triangles.append(Triangle(vertices))
+                triangles.append(Triangle(vertices,light=self.shade(positions[faces[i]]*deform)))
         else:
-            for face,uv in zip(faces,uvs): emit(positions[face],uv)
+            for face,uv in zip(faces,uvs): emit(positions[face],uv,light=self.shade(positions[face]*deform))
         appendage_lod=self.appendage_lod
         for side in (-1,1):
             upper=(rotation(0,-side*.460194)@rotation(1,.306796))[:3,:3]
@@ -131,7 +141,7 @@ class Slug:
             for face in sf:
                 points=sp[list(face)]
                 brightness=face_light(points*deform,light_direction=(.2,-.4,.8944),ambient=7/15,diffuse=7/15)
-                emit(points,[(0,0)]*3,None,cull=appendage_lod>20,color=0xffff,light=brightness)
+                emit(points,[(0,0)]*3,None,cull=appendage_lod>20,color=0,light=brightness)
             eye_center=upper@np.array([0,0,2.15])+anchor
             # Deform the center with the body but keep the billboard circular
             # in camera space. Undo deform on offsets before the common camera.
@@ -146,7 +156,8 @@ class Slug:
             if left<rect_right and top<bottom:
                 u0,u1=(left-x0)/(x1-x0),(rect_right-x0)/(x1-x0)
                 v0,v1=(top-y0)/(y1-y0),(bottom-y0)/(y1-y0)
-                triangles.append(Triangle((Vertex(left,top,q,u0,v0),Vertex(rect_right,top,q,u1,v0),Vertex(left,bottom,q,u0,v1)),1,True,True))
+                u0,v0=atlas_uv(u0,v0,0,128,32,32); u1,v1=atlas_uv(u1,v1,0,128,32,32)
+                triangles.append(Triangle((Vertex(left,top,q,u0,v0),Vertex(rect_right,top,q,u1,v0),Vertex(left,bottom,q,u0,v1)),0,True,True))
             pupil=self.model['pupil']; pp=np.array(pupil['positions'])
             if appendage_lod<=20:
                 # Replace the masked two-face diamond with a geometric
@@ -178,26 +189,14 @@ class Slug:
         if len(triangles)>64: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
         return triangles
 
-    def textures(self):
-        result=[]
-        for name in ('body','eye','palette'):
-            if name=='eye':
-                rgba=np.array(Image.open(self.assets/'eye.png').convert('RGBA'),dtype=np.uint16)
-                color=((rgba[:,:,0]>>3)<<11)|((rgba[:,:,1]>>2)<<5)|(rgba[:,:,2]>>3)
-                color[rgba[:,:,3]==0]=0
-                result.append(color.astype('<u2').tobytes())
-            elif name=='palette':
-                pixels=np.array(Image.open(self.assets/'palette.png').convert('RGB'))
-                noise=np.random.default_rng(9182).integers(-18,19,size=(16,64,1))
-                pixels[32:48]=np.uint8(np.clip(np.array([51,111,35])[None,None,:]+noise,0,255))
-                result.append(b''.join(struct.pack('<H',((int(r)>>3)<<11)|((int(g)>>2)<<5)|(int(b)>>3)) for r,g,b in pixels.reshape(-1,3)))
-            else: result.append(image_texture(self.assets/f'{name}.png'))
-        return result
+    def atlas(self):
+        return (self.assets/'atlas.bin').read_bytes(),(self.assets/'palette.bin').read_bytes()
 
     def preview(self,path,seconds=0,lod=44,scale=.65):
         import serial_fixtures as reference
         from vibe3d import pack_triangles
-        reference.TEXTURES=np.array([np.frombuffer(t,dtype='<u2') for t in self.textures()])
+        reference.ATLAS=decode_atlas(*self.atlas())
+        from PIL import Image
         pixels=reference.raster(pack_triangles(self.triangles(seconds,lod,scale)),BACKGROUND)
         rgb=np.stack((((pixels>>11)&31)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=2).astype('uint8')
         Path(path).parent.mkdir(parents=True,exist_ok=True)
@@ -236,18 +235,26 @@ def main(argv=None):
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
     parser.add_argument('--scale',type=float,default=.65,help='scene size; default .65 preserves the full-size orbit'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
+    parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='flat ambient/diffuse lighting on body and ground (default on)')
+    parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='world-space direction toward the light; +X head, +Z up')
+    parser.add_argument('--ambient',type=float,default=.25,help='ambient light strength (default .25)')
+    parser.add_argument('--diffuse',type=float,default=.75,help='directional light strength (default .75)')
     parser.add_argument('--profile',action='store_true',help='report CPU, command and presentation timings')
     parser.add_argument('--no-prefetch',action='store_true',help='prepare each frame synchronously for comparison')
     args=parser.parse_args(argv)
     if args.fps<=0 or not 0<args.scale<=1.5 or args.duration<0: parser.error('require positive fps, scale in (0,1.5], duration >=0')
-    slug=Slug(); slug.appendage_lod=args.appendage_lod
+    try:
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse)
+    except ValueError as error:
+        parser.error(str(error))
+    slug.appendage_lod=args.appendage_lod
     if args.preview:
         slug.preview(args.preview,args.time,args.lod,args.scale); print(f'Wrote {args.preview}'); return
     with Client(args.port,args.baud) as client:
-        if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL):
+        if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS):
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
         print('Connected:',client.capabilities)
-        for slot,data in enumerate(slug.textures()): client.upload_texture(slot,data)
+        client.upload_atlas(*slug.atlas())
         start=last=time.monotonic(); frames=0; lod=args.lod; scale=args.scale
         samples=[]; period=1/args.fps; pending=None
         # Only the main thread touches Client/serial. The single CPU worker

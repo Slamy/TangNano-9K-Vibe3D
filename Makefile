@@ -10,13 +10,14 @@ GOWIN_HOME ?= /opt/GOWIN/IDE
 CORE = rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
 VIDEO = $(CORE) rtl/video_core.sv
 RTL = $(VIDEO) rtl/tmds_encoder.sv rtl/hdmi_tx.sv rtl/top.sv
-ASSETS = assets/sine.hex assets/reciprocal.hex assets/texture.hex assets/textures.hex assets/texture_0.hex assets/texture_1.hex assets/texture_2.hex
+ASSETS = assets/atlas.hex assets/palette.hex $(addprefix assets/atlas_,$(addsuffix .hex,0 1 2 3 4)) assets/sine.hex assets/reciprocal.hex assets/texture.hex assets/textures.hex assets/texture_0.hex assets/texture_1.hex assets/texture_2.hex
 VFLAGS = -Wno-WIDTH
+
 
 .PHONY: all assets test units serializer hdmi render reference video lint synth gowin program clean host serial precision slug slug-host slug-assets edge-walker
 all: test
 assets: $(ASSETS)
-$(ASSETS) &: tools/gen_assets.py
+$(ASSETS) &: tools/gen_assets.py tools/atlas.py
 	$(PYTHON) tools/gen_assets.py
 build:
 	mkdir -p build
@@ -45,7 +46,8 @@ slug-assets:
 	$(PYTHON) tools/import_slug.py "$(PS1SLUG_SOURCE)"
 slug-host: | build
 	$(PYTHON) sim/test_slug.py > build/slug_host_test.log 2>&1
-build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/vibe3d.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
+build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/atlas.py tools/vibe3d.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
+
 	$(PYTHON) tools/slug_fixtures.py > build/slug-fixtures.log
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log

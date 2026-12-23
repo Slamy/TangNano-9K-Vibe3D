@@ -30,8 +30,9 @@ class SlugTests(unittest.TestCase):
     def test_body_detail_is_independent(self):
         coarse=self.slug.triangles(0,lod=12)
         detailed=self.slug.triangles(0,lod=44)
-        self.assertGreater(sum(t.texture==0 for t in detailed),sum(t.texture==0 for t in coarse))
-        self.assertEqual([t for t in coarse if t.texture!=0],[t for t in detailed if t.texture!=0])
+        self.assertGreater(len(detailed),len(coarse))
+        self.assertEqual(coarse[:2],detailed[:2])
+        self.assertEqual([t for t in coarse if t.texture is None or t.rectangle],[t for t in detailed if t.texture is None or t.rectangle])
 
     def test_level_orbit(self):
         # World +Z remains the vertical reference throughout the orbit.
@@ -42,14 +43,49 @@ class SlugTests(unittest.TestCase):
         self.assertGreaterEqual(points[:,2].min(),0)
         self.assertLess(points[:,2].min(),.02)
 
-    def test_persistent_textures(self):
-        textures=self.slug.textures()
-        self.assertEqual([len(t) for t in textures],[8192]*3)
-        eye=np.frombuffer(textures[1],dtype='<u2').reshape(64,64)
-        alpha=np.array(Image.open(self.slug.assets/'eye.png'))[:,:,3]
-        np.testing.assert_array_equal(eye==0,alpha==0)
-        palette=np.frombuffer(textures[2],dtype='<u2').reshape(64,64)
-        self.assertGreater(np.ptp(palette[32:48]),0)  # grass remains textured
+    def test_lighting_changes_colours_without_changing_geometry(self):
+        import serial_fixtures as reference
+        from atlas import decode
+        lit=Slug(); unlit=Slug(lighting=False)
+        opposite=Slug(light_direction=(-.6,.8,-1.))
+        scenes=[s.triangles(0) for s in (lit,unlit,opposite)]
+        shape=lambda triangles:[(t.vertices,t.texture,t.color,t.color_key,t.rectangle) for t in triangles]
+        self.assertEqual(shape(scenes[0]),shape(scenes[1]))
+        self.assertEqual(shape(scenes[0]),shape(scenes[2]))
+        lit_body=[t.light for t in scenes[0] if t.texture==0 and not t.rectangle]
+        self.assertGreater(max(lit_body)-min(lit_body),.3)
+        self.assertTrue(all(t.light==1 for t in scenes[1] if t.texture==0))
+        self.assertNotEqual([t.light for t in scenes[0]],[t.light for t in scenes[2]])
+        # The two ground triangles share one planar normal and light level.
+        self.assertEqual(scenes[0][0].light,scenes[0][1].light)
+        self.assertLess(scenes[0][0].light,1)
+        self.assertTrue(all(t.color==0 for t in scenes[0] if t.texture is None))
+        original=reference.ATLAS
+        try:
+            reference.ATLAS=decode(*lit.atlas())
+            images=[reference.raster(pack_triangles(t),0x1083) for t in scenes[:2]]
+            self.assertGreater(np.count_nonzero(images[0]!=images[1]),1000)
+        finally: reference.ATLAS=original
+        # Camera changes must not rotate the physical light source.
+        face=lit.body_positions(0,44)[lit.meshes['44'][2][0]]
+        before=lit.shade(face); lit.azimuth+=1.2
+        self.assertEqual(lit.shade(face),before)
+        for options in ({'light_direction':(0,0,0)},{'ambient':-1},{'diffuse':float('nan')}):
+            with self.assertRaises(ValueError): Slug(**options)
+
+    def test_persistent_atlas(self):
+        from atlas import decode, rgb565
+        indices,palette=self.slug.atlas()
+        self.assertEqual((len(indices),len(palette)),(20480,512))
+        colors=decode(indices,palette)
+        skin=Image.open(self.slug.assets/'body.png')
+        self.assertEqual(skin.size,(128,128))
+        np.testing.assert_array_equal(colors[:128],rgb565(skin))
+        eye=Image.open(self.slug.assets/'eye.png')
+        self.assertEqual(eye.size,(32,32))
+        np.testing.assert_array_equal(colors[128:160,:32]==0,np.asarray(eye)[:,:,3]==0)
+        self.assertEqual(len(np.unique(colors[128:144,32:96])),8)
+        self.assertLessEqual(len(np.unique(colors)),256)
 
     def test_pupils_face_head_and_cull_back_faces(self):
         for appendage_lod,front_count in ((20,8),(32,8),(44,16)):
@@ -60,7 +96,7 @@ class SlugTests(unittest.TestCase):
                 # Body detail is independent; keep the original appendages
                 # below descriptor capacity while testing their winding.
                 triangles=slug.triangles(0,lod=12)
-                pupils=[t for t in triangles if t.texture is None and t.color==0]
+                pupils=[t for t in triangles if t.texture is None and t.color==0 and t.light==1]
                 counts.append(len(pupils))
                 for tri in pupils:
                     a,b,c=tri.vertices
@@ -69,15 +105,15 @@ class SlugTests(unittest.TestCase):
 
     def test_stalks_are_solid_single_quads(self):
         import serial_fixtures as reference
-        original_textures=reference.TEXTURES
-        textures=np.array([np.frombuffer(t,dtype='<u2') for t in self.slug.textures()])
-        reference.TEXTURES=textures
+        original_atlas=reference.ATLAS
+        from atlas import decode
+        reference.ATLAS=decode(*self.slug.atlas())
         try:
             for seconds in (0,1,8,15,19.9):
                 triangles=self.slug.triangles(seconds)
                 records=pack_triangles(triangles)
                 stalks=[(tri,record) for tri,record in zip(triangles,records)
-                        if tri.texture is None and tri.color==0xffff]
+                        if tri.texture is None and tri.light!=1]
                 self.assertEqual(len(stalks),4)  # two faces per stalk, not duplicates
                 faces={tuple(sorted((round(v.x,8),round(v.y,8),round(v.inv_z,12))
                                     for v in tri.vertices)) for tri,_ in stalks}
@@ -85,29 +121,28 @@ class SlugTests(unittest.TestCase):
                 image=reference.raster([record for _,record in stalks],0x1083)
                 pixels=image[image!=0x1083]
                 self.assertGreater(len(pixels),0)
-                red=pixels>>11; green=(pixels>>5)&63; blue=pixels&31
-                self.assertTrue(np.all(red==blue))
-                self.assertTrue(np.all((green>=red*2)&(green<=red*2+2)))
+                self.assertTrue(np.all(pixels==0))
                 self.assertTrue(all(not tri.color_key and 0<tri.light<=1 for tri,_ in stalks))
                 self.assertTrue(all(v.u==0 and v.v==0 for tri,_ in stalks for v in tri.vertices))
-        finally: reference.TEXTURES=original_textures
+        finally: reference.ATLAS=original_atlas
 
     def test_solid_pupils_remain_black_through_blink(self):
         import serial_fixtures as reference
-        original_textures=reference.TEXTURES
-        reference.TEXTURES=np.array([np.frombuffer(t,dtype='<u2') for t in self.slug.textures()])
+        original_atlas=reference.ATLAS
+        from atlas import decode
+        reference.ATLAS=decode(*self.slug.atlas())
         slug=Slug()
         try:
             for seconds in (0,4.2,4.34):
                 slug.azimuth=-seconds*2*math.pi/30  # keep a frontal view during blink
                 triangles=slug.triangles(seconds)
                 records=pack_triangles(triangles)
-                pupils=[record for tri,record in zip(triangles,records) if tri.texture is None and tri.color==0]
+                pupils=[record for tri,record in zip(triangles,records) if tri.texture is None and tri.color==0 and tri.light==1]
                 image=reference.raster(pupils,0x1083)
                 pixels=image[image!=0x1083]
                 self.assertGreater(len(pixels),0)
                 self.assertTrue(np.all(pixels==0))
-        finally: reference.TEXTURES=original_textures
+        finally: reference.ATLAS=original_atlas
 
     def test_animation_and_budget(self):
         peak=0; supported_peak=0
@@ -117,8 +152,8 @@ class SlugTests(unittest.TestCase):
             self.assertGreater(sum(t.texture==0 for t in triangles),12)
             eyes=[t for t in triangles if t.rectangle]
             self.assertEqual(len(eyes),2)
-            self.assertTrue(all(t.color_key and t.texture==1 for t in eyes))
-            pupils=[t for t in triangles if t.texture is None and t.color==0]
+            self.assertTrue(all(t.color_key and t.texture==0 for t in eyes))
+            pupils=[t for t in triangles if t.texture is None and t.color==0 and t.light==1]
             self.assertLessEqual(len(pupils),8)
             self.assertTrue(all(not t.color_key for t in pupils))
             # The raised ridge has different camera depths within each pupil.

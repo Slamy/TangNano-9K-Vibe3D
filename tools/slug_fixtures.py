@@ -62,8 +62,9 @@ def budget_bound(records):
 
 def main():
     import serial_fixtures as reference
-    slug=Slug(); textures=slug.textures()
-    reference.TEXTURES=np.array([np.frombuffer(t,dtype='<u2') for t in textures])
+    slug=Slug(); indices,palette=slug.atlas()
+    from atlas import decode
+    reference.ATLAS=decode(indices,palette)
     commands=[]; staged=[]; sequence=20000
     def command(op,payload=b'',status=0,capture='-'):
         nonlocal sequence
@@ -77,10 +78,7 @@ def main():
             return
         commands.append(f'{status} {encode_packet(op,sequence,payload).hex()} {capture}'); sequence+=1
     command(GET_FEATURES)
-    for slot,data in enumerate(textures):
-        for offset in range(0,4096,126):
-            chunk=data[offset*2:min(offset+126,4096)*2]
-            command(WRITE_TEXTURE,struct.pack('<BHB',slot,offset,len(chunk)//2)+chunk)
+    for payload in atlas_packets(indices,palette): command(WRITE_TEXTURE,payload)
     poses=sorted(((budget_bound(pack_triangles(slug.triangles(i/20))),i/20) for i in range(720)),reverse=True)
     worst=poses[0]
     print(f'Conservative bound over 36 seconds / 720 poses: {worst[0]} clocks at {worst[1]:.2f}s')

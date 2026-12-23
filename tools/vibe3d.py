@@ -16,6 +16,7 @@ FEATURE_COLOR_KEY = 1
 FEATURE_RECTANGLE = 2
 FEATURE_PREPARED = 4
 FEATURE_MATERIAL = 8
+FEATURE_ATLAS = 16
 DRAW_PREPARED = 0x14
 WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
@@ -145,8 +146,8 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
         overflow = False
         peak_gradient = 0
         for triangle in triangles:
-            if triangle.texture is not None and triangle.texture not in range(3):
-                raise ValueError('texture must be 0, 1, 2 or None')
+            if triangle.texture is not None and triangle.texture != 0:
+                raise ValueError('texture must be 0 (atlas) or None (solid)')
             if not isinstance(triangle.color,int) or not 0<=triangle.color<=65535:
                 raise ValueError('color must be RGB565')
             if not math.isfinite(triangle.light) or not 0<=triangle.light<=1:
@@ -300,7 +301,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedSce
     started=time.perf_counter()
     records=prepare_records(pack_triangles(triangles))
     struct.pack('<H',background)  # Reject bad backgrounds before any command.
-    features=FEATURE_PREPARED
+    features=FEATURE_PREPARED | FEATURE_ATLAS
     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
     if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
@@ -325,7 +326,9 @@ class Client:
         self.serial.write(b'\0')
         try:
             info = self.command(HELLO)
-            if len(info) != 16 or info[1:4] != bytes([1,64,3]):
+            # Legacy firmware reports three slots; allow HELLO so feature
+            # negotiation can explain the required atlas firmware update.
+            if len(info) != 16 or info[1:3] != bytes([1,64]) or info[3] not in (1,3):
                 raise ValueError('unsupported FPGA capabilities')
             self.capabilities = dict(zip(('width','height','baud','line_limit','line_clocks'),
                                         struct.unpack_from('<HHIHH',info,4)))
@@ -374,12 +377,12 @@ class Client:
                     return result
         raise TimeoutError(f'no response to command 0x{opcode:02x} on {self.serial.port}')
 
-    def upload_texture(self, slot: int, rgb565: bytes):
-        if slot not in range(3) or len(rgb565) != 8192:
-            raise ValueError('texture must be slot 0..2 and exactly 8192 RGB565 bytes')
-        for offset in range(0,4096,126):
-            data = rgb565[offset*2:min(offset+126,4096)*2]
-            self.command(WRITE_TEXTURE,struct.pack('<BHB',slot,offset,len(data)//2)+data)
+    def upload_atlas(self, indices: bytes, palette: bytes):
+        if len(indices)!=128*160 or len(palette)!=512:
+            raise ValueError('atlas needs 20480 indices and 256 RGB565 palette entries')
+        if not self.get_features() & FEATURE_ATLAS:
+            raise RuntimeError('indexed atlas requires the updated FPGA bitstream; run make gowin and make program')
+        for payload in atlas_packets(indices,palette): self.command(WRITE_TEXTURE,payload)
 
     def get_features(self) -> int:
         if self._features is None:
@@ -443,3 +446,12 @@ def image_texture(path: str) -> bytes:
     pixels=image.tobytes()
     return b''.join(struct.pack('<H',((r>>3)<<11)|((g>>2)<<5)|(b>>3))
                     for r,g,b in zip(pixels[0::3],pixels[1::3],pixels[2::3]))
+
+
+def atlas_packets(indices: bytes, palette: bytes):
+    """WRITE_TEXTURE targets: 0 = byte indices, 1 = RGB565 palette words."""
+    if len(indices)!=20480 or len(palette)!=512: raise ValueError('invalid atlas size')
+    for target,data,stride,chunk_size in ((1,palette,2,126),(0,indices,1,252)):
+        for offset in range(0,len(data)//stride,chunk_size):
+            chunk=data[offset*stride:(offset+chunk_size)*stride]
+            yield struct.pack('<BHB',target,offset,len(chunk)//stride)+chunk

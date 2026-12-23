@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import struct
 import time
+from atlas import diagnostic_uv, encode as encode_atlas
 from vibe3d import face_light, RENDER_WIDTH, Client, DeviceError, Triangle, Vertex, image_texture
 
 FACES = (
@@ -49,7 +50,7 @@ def cube(seconds,lighting=False,materials="textured"):
         solid=materials=="solid" or (materials=="mixed" and face%2==0)
         color=(0xf800,0x07e0,0x001f,0xffe0,0xf81f,0x07ff)[face]
         polygon = [
-            (*points[i], *uv) for i, uv in zip(quad, ((0, 0), (1, 0), (1, 1), (0, 1)))
+            (*points[i], *diagnostic_uv(*uv,face%3)) for i, uv in zip(quad, ((0, 0), (1, 0), (1, 1), (0, 1)))
         ]
         polygon = clip_polygon(polygon, lambda p: p[2] - 0.1)
         if len(polygon) < 3:
@@ -77,7 +78,7 @@ def cube(seconds,lighting=False,materials="textured"):
                         Vertex(x, y, q, uq / q, vq / q)
                         for x, y, q, uq, vq in (polygon[0], polygon[i], polygon[i + 1])
                     ),
-                    None if solid else face % 3,
+                    None if solid else 0,
                     color=color,light=gain,
                 )
             )
@@ -126,7 +127,16 @@ def main():
                     "<4096H", *diagnostics[slot * 4096 : (slot + 1) * 4096]
                 )
             )
-            client.upload_texture(slot, data)
+            import numpy as np
+            if slot==0: colors=np.zeros((160,128),dtype=np.uint16)
+            x,y=(slot%2)*64,(slot//2)*64
+            colors[y:y+64,x:x+64]=np.frombuffer(data,dtype='<u2').reshape(64,64)
+        # Quantize user images together on the host when they exceed 256 colours.
+        from PIL import Image
+        rgb=np.stack(((colors>>11)*255//31,((colors>>5)&63)*255//63,(colors&31)*255//31),axis=-1).astype(np.uint8)
+        from atlas import rgb565
+        if len(np.unique(colors))>256: colors=rgb565(Image.fromarray(rgb).quantize(colors=256,dither=Image.Dither.NONE))
+        client.upload_atlas(*encode_atlas(colors))
         start = time.monotonic()
         last_report = start
         frames = 0

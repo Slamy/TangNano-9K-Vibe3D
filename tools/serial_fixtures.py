@@ -6,11 +6,14 @@ import struct
 import numpy as np
 from vibe3d import *
 from serial_demo import cube
+from atlas import decode, diagnostic_uv
 
 SX,SY=np.meshgrid(np.arange(RENDER_WIDTH,dtype=np.int64)*16+8,np.arange(480,dtype=np.int64)*16+8)
 ROOT=Path(__file__).resolve().parents[1]
 RECIP=np.array([int(s,16) for s in (ROOT/'assets/reciprocal.hex').read_text().split()],dtype=np.int64)
-TEXTURES=np.array([int(s,16) for s in (ROOT/'assets/textures.hex').read_text().split()],dtype=np.int64).reshape(3,4096)
+INDICES=bytes(int(s,16) for s in (ROOT/'assets/atlas.hex').read_text().split())
+PALETTE=np.array([int(s,16) for s in (ROOT/'assets/palette.hex').read_text().split()],dtype=np.uint16)
+ATLAS=decode(INDICES,PALETTE.astype('<u2').tobytes()).copy()
 
 def div(n,d): return (abs(n)//abs(d))*(-1 if (n<0)!=(d<0) else 1)
 
@@ -49,10 +52,10 @@ def raster(records,background=0):
         uu=np.clip(uu,0,validq); vv=np.clip(vv,0,validq)
         shift=np.maximum(0,17-np.floor(np.log2(validq)).astype(np.int64))
         reciprocal=RECIP[((validq<<shift)>>7)&1023]
-        tx=np.clip((uu*reciprocal)>>(28-shift),0,63)
-        ty=np.clip((vv*reciprocal)>>(28-shift),0,63)
+        tx=np.clip((uu*reciprocal)>>(26-shift),0,255)//2
+        ty=np.clip((vv*reciprocal)>>(26-shift),0,255)*5//8
         win=mask & (qq>depth)
-        colors=np.full((480,RENDER_WIDTH),solid_color,dtype=np.uint32) if solid else TEXTURES[texture,ty*64+tx].astype(np.uint32)
+        colors=np.full((480,RENDER_WIDTH),solid_color,dtype=np.uint32) if solid else ATLAS[ty,tx].astype(np.uint32)
         if record[1]&1: win &= colors!=0
         gain=((record[0]>>2)<<5)|(record[1]>>3) if record[1]&4 else 128
         colors=((((colors>>11)*gain)>>7)<<11) | (((((colors>>5)&63)*gain)>>7)<<5) | (((colors&31)*gain)>>7)
@@ -127,7 +130,11 @@ def main():
         packet=encode_packet(op,sequence,payload); sequence=(sequence+1)&65535
         commands.append(f'{status} {packet.hex()} {capture} {count}')
         return packet
+    def mapped(triangles):
+        return [Triangle(tuple(Vertex(v.x,v.y,v.inv_z,*diagnostic_uv(v.u,v.v,t.texture or 0)) for v in t.vertices),
+                         None if t.texture is None else 0,t.color_key,t.rectangle,t.color,t.light) for t in triangles]
     def scene(triangles,bg=0,name=None,status=0,native=False):
+        if not native: triangles=mapped(triangles)
         # Fixture coordinates are authored against the former 320-wide view.
         triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light) for t in triangles]
         records=pack_triangles(triangles)
@@ -153,14 +160,32 @@ def main():
     command(0x7f,status=1)
     command(PRESENT,status=3)
     command(BEGIN_SCENE,b'\0',status=2)
-    for slot in range(3):
-        data=TEXTURES[slot].astype('<u2').tobytes()
-        for offset in range(0,4096,126):
-            chunk=data[offset*2:min(offset+126,4096)*2]
-            packet=command(WRITE_TEXTURE,struct.pack('<BHB',slot,offset,len(chunk)//2)+chunk)
-            if offset==0: commands.append(f'0 {packet.hex()} -')
-    command(WRITE_TEXTURE,struct.pack('<BHBH',3,0,1,123),status=2)
-    command(WRITE_TEXTURE,struct.pack('<BHBH',0,4096,1,123),status=2)
+    for payload in atlas_packets(INDICES,PALETTE.astype('<u2').tobytes()):
+        packet=command(WRITE_TEXTURE,payload)
+        if payload[1:3]==b'\0\0': commands.append(f'0 {packet.hex()} -')
+    # Invalid targets, lengths, zero count and end bounds must not mutate RAM.
+    for payload in (struct.pack('<BHB',2,0,1)+b'\0',
+                    struct.pack('<BHB',0,20480,1)+b'\0',
+                    struct.pack('<BHB',0,20479,2)+b'\0\0',
+                    struct.pack('<BHB',1,256,1)+b'\0\0',
+                    struct.pack('<BHB',1,255,2)+bytes(4),
+                    struct.pack('<BHB',0,0,0),
+                    struct.pack('<BHB',0,0,2)+b'\0',
+                    struct.pack('<BHB',1,0,1)+b'\0'):
+        command(WRITE_TEXTURE,payload,status=2)
+    # Reserved material IDs no longer select independent texture memories.
+    for material in (1,2):
+        command(BEGIN_SCENE,b'\0\0')
+        bad=bytearray(prepare_records(pack_triangles([Triangle((Vertex(2,2,.2),Vertex(20,2,.2),Vertex(2,20,.2)))]))[0])
+        struct.pack_into('<I',bad,17*4,material)
+        command(DRAW_PREPARED,bad,status=5); command(PRESENT,status=3)
+    # Dedicated palette entries let updates change one tile without quantizing.
+    def set_corner(slot,value):
+        x,y=(slot%2)*64,(slot//2)*64
+        entry=250+slot
+        command(WRITE_TEXTURE,struct.pack('<BHBH',1,entry,1,int(value)))
+        command(WRITE_TEXTURE,struct.pack('<BHB',0,y*128+x,1)+bytes((entry,)))
+        ATLAS[y,x]=value
     # New upload contract: sizes, bounds, and bin masks are checked before
     # any malformed staged scene can replace the active scene.
     command(WRITE_BINS,b'\0\1\0\0',status=3)
@@ -179,9 +204,9 @@ def main():
         command(DRAW_PREPARED,bad,status=5); command(PRESENT,status=3)
     # Mixed material grid: every brightness level, solid/textured identity,
     # transparency before lighting, and overlapping materials with varying q.
-    saved=TEXTURES[:,0].copy()
+    saved=[ATLAS[(slot//2)*64,(slot%2)*64] for slot in range(3)]
     for slot,value in enumerate((0xffff,0,0xf81f)):
-        command(WRITE_TEXTURE,struct.pack('<BHBH',slot,0,1,value)); TEXTURES[slot,0]=value
+        set_corner(slot,value)
     def material_rect(x,y,q,texture=0,color=0xffff,light=1.,key=False,width=14,height=22):
         return Triangle((Vertex(x,y,q),Vertex(x+width,y,q),Vertex(x,y+height,q)),texture,key,True,color,light)
     mixed=[]
@@ -196,7 +221,7 @@ def main():
               Triangle((Vertex(210,200,.4),Vertex(300,215,.12),Vertex(235,285,.35)),None,False,False,0xffe0,.5)]
     scene(mixed,0x1083,'materials')
     for slot,value in enumerate(saved):
-        value=int(value); command(WRITE_TEXTURE,struct.pack('<BHBH',slot,0,1,value)); TEXTURES[slot,0]=value
+        value=int(value); set_corner(slot,value)
     scene([],0x1234,'empty')
     for n,t in enumerate((0,.63,1.81)):
         scene(cube(t),0,f'cube{n}',native=True)
@@ -215,7 +240,7 @@ def main():
         small.append(Triangle((Vertex(x,y,.2,0,0),Vertex(x+28,y,.198,1,0),Vertex(x,y+5,.199,0,1)),i%3))
     scene(small,0x0421,'64')
     # Rejection leaves the currently displayed scene intact.
-    records=pack_triangles([tri(0,0,.2,0)]*64)
+    records=pack_triangles(mapped([tri(0,0,.2,0)]*64))
     command(BEGIN_SCENE,b'\0\0')
     for i in range(0,64,5): command(DRAW_TRIANGLES,b''.join(records[i:i+5]))
     command(DRAW_TRIANGLES,records[0],status=4)
@@ -225,12 +250,11 @@ def main():
     command(GET_STATUS,capture='build/serial_64.rgb565')
     # Invalid attributes poison the staged scene, preventing partial presentation.
     command(BEGIN_SCENE,b'\0\0')
-    record=bytearray(pack_triangles([tri(0,0,.2,0)])[0]); struct.pack_into('<I',record,6,0)
+    record=bytearray(pack_triangles(mapped([tri(0,0,.2,0)]))[0]); struct.pack_into('<I',record,6,0)
     command(DRAW_TRIANGLES,record,status=5); command(PRESENT,status=3)
     # Replacing an active texture is allowed, and a later frame sees new texels.
     replacement=0x5a5a
-    command(WRITE_TEXTURE,struct.pack('<BHBH',0,0,1,replacement))
-    TEXTURES[0,0]=replacement
+    set_corner(0,replacement)
     for n in range(8):
         rng=random.Random(831+n)
         triangles=[]
@@ -249,7 +273,7 @@ def main():
     # RGB565 zero is transparent only for keyed primitives. Submit keyed
     # foreground before the farther geometry to detect accidental depth writes.
     for slot,value in ((0,0),(1,0xf800),(2,0x07e0)):
-        command(WRITE_TEXTURE,struct.pack('<BHBH',slot,0,1,value)); TEXTURES[slot,0]=value
+        set_corner(slot,value)
     def rect(x,y,q,slot=0,key=False):
         return Triangle((Vertex(x,y,q,0,0),Vertex(x+43.5,y,q,0,0),Vertex(x,y+47.25,q,0,0)),slot,key,True)
     scene([rect(100.5,110.5,.4,key=True),rect(100.5,110.5,.2,1),
@@ -260,7 +284,7 @@ def main():
            Triangle((Vertex(265.25,435.5,.2,1,1),Vertex(320,435.5,.2,0,1),Vertex(265.25,480,.2,1,0)),1,False,True)],0,'sprite_uv')
     for flags,expected in ((8,2),(2,5)):
         command(BEGIN_SCENE,b'\0\0')
-        record=bytearray(pack_triangles([tri(10,10,.2,0)])[0]); record[1]=flags
+        record=bytearray(pack_triangles(mapped([tri(10,10,.2,0)]))[0]); record[1]=flags
         command(DRAW_TRIANGLES,record,status=expected); command(PRESENT,status=3)
     # Half-open edge crossings at a middle vertex and flat top/bottom edges.
     # Exercise exact pixel-center Y values and both screen windings.

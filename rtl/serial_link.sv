@@ -196,7 +196,7 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                 end
                 tx_state[1]: begin
                     tx_state<=16'd1<<1;
- if(index==raw_length-2) begin next_start<=0; tx_state<=T8; end
+ if(crc_complete) begin next_start<=0; tx_state<=T8; end
                 else begin tx_crc<=next_crc; index<=next_index; tx_state<=T10; end
                 end
                 tx_state[8]: begin
@@ -205,7 +205,7 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                 end
                 tx_state[2]: begin
                     tx_state<=16'd1<<2;
- if(index==raw_length || raw_registered==0) begin
+ if(raw_complete || raw_registered==0) begin
                     code<={2'd0,next_index}-{2'd0,run_start}; run_end<=index; run_final<=raw_complete;
                     next_start<=next_index; index<=run_start; tx_state<=T3;
                 end else begin index<=next_index; tx_state<=T11; end

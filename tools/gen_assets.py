@@ -29,3 +29,15 @@ emit('textures.hex', texture + [((c&31)<<11)|(c&2016)|((c>>11)&31) for c in text
 all_textures = [int(s,16) for s in Path('assets/textures.hex').read_text().split()]
 for slot in range(3):
     emit(f'texture_{slot}.hex', all_textures[slot*4096:(slot+1)*4096],16)
+
+# One shared indexed atlas. Three diagnostic tiles are only host-side regions.
+from atlas import encode
+import numpy as np
+colors=np.zeros((160,128),dtype=np.uint16)
+for slot in range(3):
+    x,y=(slot%2)*64,(slot//2)*64
+    colors[y:y+64,x:x+64]=np.array(all_textures[slot*4096:(slot+1)*4096]).reshape(64,64)
+indices,palette=encode(colors)
+emit('atlas.hex',indices,8)
+emit('palette.hex',np.frombuffer(palette,dtype='<u2'),16)
+for bank in range(5): emit(f'atlas_{bank}.hex',indices[bank*4096:(bank+1)*4096],8)

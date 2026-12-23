@@ -5,7 +5,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     input wire line_start,
     input wire [8:0] line_y,
     input wire texture_write,
-    input wire [13:0] texture_address,
+    input wire [15:0] texture_address,
     input wire [15:0] texture_data,
     input wire [15:0] background,
     output wire [10:0] descriptor_address,

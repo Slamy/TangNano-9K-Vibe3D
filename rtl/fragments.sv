@@ -11,7 +11,7 @@ module fragments (
     input wire [15:0] base_color,
     input wire [7:0] light_gain,
     input wire texture_write,
-    input wire [13:0] texture_address,
+    input wire [15:0] texture_address,
     input wire [15:0] texture_data,
     input wire signed [31:0] q,
     uq,
@@ -27,12 +27,17 @@ module fragments (
     reg odd0;
     wire [17:0] z0 = odd0 ? depth_odd0 : depth_even0;
     reg [17:0] reciprocal[0:1023];
-    reg [15:0] texture0[0:4095], texture1[0:4095], texture2[0:4095];
+    reg [7:0] atlas0[0:4095],atlas1[0:4095],atlas2[0:4095],atlas3[0:4095],atlas4[0:4095];
+    reg [15:0] palette[0:255];
     initial begin
         $readmemh("assets/reciprocal.hex", reciprocal);
-        $readmemh("assets/texture_0.hex", texture0);
-        $readmemh("assets/texture_1.hex", texture1);
-        $readmemh("assets/texture_2.hex", texture2);
+        $readmemh("assets/atlas_0.hex", atlas0);
+        $readmemh("assets/atlas_1.hex", atlas1);
+        $readmemh("assets/atlas_2.hex", atlas2);
+        $readmemh("assets/atlas_3.hex", atlas3);
+        $readmemh("assets/atlas_4.hex", atlas4);
+        $readmemh("assets/palette.hex", palette);
+
 
     end
     wire [17:0] sample_q = q[29:12];
@@ -65,8 +70,15 @@ module fragments (
     reg [1:0] fine_shift6;
     reg [9:0] index2;
     reg [17:0] u0, v0, u1, v1, u2, v2, u3, v3, r3, z1, z2, z3;
-    reg [35:0] pu4, pv4, pu5, pv5, pu6, pv6, pu7, pv7;
-    reg [13:0] address8,address9;
+    reg [35:0] pu4, pv4, pu5, pv5, pu6, pv6;
+    reg [7:0] pu7,pv7;
+    wire [35:0] shifted_u=pu6 >> fine_shift6;
+    wire [35:0] shifted_v=pv6 >> fine_shift6;
+    reg [14:0] address8;
+    reg [7:0] index9;
+    wire [7:0] tex_u = pu7;
+    wire [7:0] tex_v = pv7;
+    wire [10:0] scaled_v = {tex_v,2'b00} + {3'd0,tex_v};
     reg pass4, pass5, pass6, pass7, pass8, pass9,pass10,pass11,opaque11;
     reg [15:0] color10;
     reg [12:0] red11,blue11;
@@ -89,24 +101,31 @@ module fragments (
             odd0 <= x[0];
         end
         r3 <= reciprocal[index2];
-        if(texture_write) case(texture_address[13:12])
-            0: texture0[texture_address[11:0]]<=texture_data;
-            1: texture1[texture_address[11:0]]<=texture_data;
-            2: texture2[texture_address[11:0]]<=texture_data;
-            default: begin end
+        if(texture_write) begin
+            if(texture_address[15]) palette[texture_address[7:0]]<=texture_data;
+            else case(texture_address[14:12])
+                0: atlas0[texture_address[11:0]]<=texture_data[7:0];
+                1: atlas1[texture_address[11:0]]<=texture_data[7:0];
+                2: atlas2[texture_address[11:0]]<=texture_data[7:0];
+                3: atlas3[texture_address[11:0]]<=texture_data[7:0];
+                4: atlas4[texture_address[11:0]]<=texture_data[7:0];
+                default: begin end
+            endcase
+        end
+        case(address8[14:12])
+            0: index9<=atlas0[address8[11:0]];
+            1: index9<=atlas1[address8[11:0]];
+            2: index9<=atlas2[address8[11:0]];
+            3: index9<=atlas3[address8[11:0]];
+            default: index9<=atlas4[address8[11:0]];
         endcase
-        address9<=address8;
         red11<=color10[15:11]*light_gain;
         green11<=color10[10:5]*light_gain;
         blue11<=color10[4:0]*light_gain;
         // A discarded texel must suppress BOTH color and depth writes.
         opaque11<=!ff[10][2] || color10!=16'd0;
         if(solid) color10<=base_color;
-        else case(address9[13:12])
-            0: color10<=texture0[address9[11:0]];
-            1: color10<=texture1[address9[11:0]];
-            default: color10<=texture2[address9[11:0]];
-        endcase
+        else color10<=palette[index9];
         if (reset) enables <= 0;
         else begin
             enables <= {enables[10:0], valid && q > 0};
@@ -128,7 +147,7 @@ module fragments (
             v1 <= v0;
             z1 <= z0;
             index2 <= normalized1[16:7];
-            right_shift2 <= 5'd28 - ({1'b0, high_shift1} + {1'b0, low_shift1});
+            right_shift2 <= 5'd26 - ({1'b0, high_shift1} + {1'b0, low_shift1});
             u2 <= u1;
             v2 <= v1;
             z2 <= z1;
@@ -149,10 +168,13 @@ module fragments (
             pv6 <= pv5 >> {right_shift5[4:2], 2'b00};
             fine_shift6 <= right_shift5[1:0];
             pass6 <= pass5;
-            pu7 <= pu6 >> fine_shift6;
-            pv7 <= pv6 >> fine_shift6;
+            // Clamp before storing the quotient. Only eight coordinate bits
+            // survive address generation; retain no discarded high bits.
+            pu7 <= |shifted_u[35:8] ? 8'd255 : shifted_u[7:0];
+            pv7 <= |shifted_v[35:8] ? 8'd255 : shifted_v[7:0];
             pass7 <= pass6;
-            address8 <= {ff[7][1:0], (|pv7[35:6] ? 6'd63 : pv7[5:0]), (|pu7[35:6] ? 6'd63 : pu7[5:0])};
+            // Quotients have eight fractional bits: U*128, V*160.
+            address8 <= {scaled_v[10:3],tex_u[7:1]};
             pass8 <= pass7;
             pass9 <= pass8;
             pass10<=pass9;

@@ -42,7 +42,7 @@ module units;
     endtask
 
     reg texture_write=0;
-    reg [13:0] texture_address=0;
+    reg [15:0] texture_address=0;
     reg [15:0] texture_data=0;
     reg clear=0, valid=0;
     reg [9:0] clear_x=0,x=0;
@@ -59,8 +59,8 @@ module units;
     always @(posedge clk) if(write_valid) begin
         if(write_x>=256 || ^write_color===1'bx) $fatal(1,"invalid shader write");
         // Powers of two make u=1/2, v=1/4 exactly representable. Midpoint
-        // reciprocal lookup samples just below texel (32,16), at (31,15).
-        if(write_x>=202 && write_x<218 && write_color!==16'h320c)
+        // reciprocal lookup samples just below texel (64,40), at (63,39).
+        if(write_x>=202 && write_x<218 && write_color!==16'h1dbc)
             $fatal(1,"perspective normalization at x=%d: %h",write_x,write_color);
         writes=writes+1;
     end
@@ -160,19 +160,40 @@ module units;
         for(n=2;n<18;n=n+1) fragment(1<<n,200+n);
         if(writes!=55) $fatal(1,"normalization stream");
         // A keyed hole may not occlude a later, more distant fragment.
-        @(negedge clk); texture_write=1; texture_address=14'd991; texture_data=0;
+        @(negedge clk); texture_write=1; texture_address=16'd5055; texture_data=0;
         @(negedge clk); texture_write=0; face=4;
         fragment(60000,220);
         if(writes!=55) $fatal(1,"transparent texel wrote color/depth");
-        face=1; fragment(40000,220);
+        face=0; solid=1; fragment(40000,220); solid=0;
         if(writes!=56) $fatal(1,"transparent texel occluded background");
         face=0; fragment(50000,220);
         if(writes!=57 || write_color!==0) $fatal(1,"opaque black was discarded");
-        face=1; fragment(45000,220);
+        solid=1; fragment(45000,220); solid=0;
         if(writes!=57) $fatal(1,"opaque black did not write depth");
         // Nonzero keyed texels must still write and occlude.
-        face=5; fragment(60000,221); face=0; fragment(40000,221);
+        face=4; solid=1; fragment(60000,221); solid=0; face=0; fragment(40000,221);
         if(writes!=58) $fatal(1,"keyed nonzero texel failed depth test");
+        // Last index address and palette entry, then recolor an active entry.
+        // Keying tests decoded RGB565, never the numerical palette index.
+        face=4;
+        @(negedge clk); texture_write=1; texture_address=16'h80ff; texture_data=16'hf800;
+        @(negedge clk); texture_address=16'd20479; texture_data=255;
+        @(negedge clk); texture_write=0;
+        q=50000<<12; uq=q; vq=q; x=222; valid=1;
+        @(negedge clk); valid=0;
+        repeat(12) @(negedge clk);
+        if(writes!=59 || write_color!==16'hf800) $fatal(1,"last atlas index/palette entry");
+        @(negedge clk); texture_write=1; texture_address=16'h80ff; texture_data=0;
+        @(negedge clk); texture_write=0; x=223; valid=1;
+        @(negedge clk); valid=0;
+        repeat(12) @(negedge clk);
+        if(writes!=59) $fatal(1,"nonzero index with black palette was not transparent");
+        @(negedge clk); texture_write=1; texture_address=16'h8000; texture_data=16'h07e0;
+        @(negedge clk); texture_address=16'd20479; texture_data=0;
+        @(negedge clk); texture_write=0; x=224; valid=1;
+        @(negedge clk); valid=0;
+        repeat(12) @(negedge clk);
+        if(writes!=60 || write_color!==16'h07e0) $fatal(1,"index zero incorrectly transparent");
         face=0;
         for(k=0;k<4;k=k+1) check_tmds(0,0,k);
         for(k=0;k<4;k=k+1) for(n=0;n<256;n=n+1) check_tmds(n,1,0);
