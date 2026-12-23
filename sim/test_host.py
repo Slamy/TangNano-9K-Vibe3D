@@ -129,6 +129,47 @@ class ProtocolTests(unittest.TestCase):
         client.command=lambda *args: self.fail('old firmware must be rejected before upload')
         with self.assertRaises(RuntimeError): client.present([])
 
+    def test_material_descriptors(self):
+        vertices=(Vertex(1,2,.2),Vertex(31,2,.2),Vertex(1,22,.2))
+        for texture in (None,0,1,2):
+            for level in range(129):
+                tri=Triangle(vertices,texture,color=0xf81f,light=level/128)
+                raw=pack_triangles([tri])[0]
+                self.assertEqual(len(raw),50)
+                desc=struct.unpack('<24I',prepare_record(raw))
+                self.assertEqual((desc[17]&3)==3,texture is None)
+                gain=(desc[17]>>24)-1 if desc[17]>>24 else 128
+                self.assertEqual(gain,level)
+                if texture is None:
+                    self.assertEqual(desc[13],0xf81f)
+                    self.assertEqual(desc[3:5],(0,0))
+                if texture is None or level!=128:
+                    self.assertTrue(prepare_scene([tri]).features&FEATURE_MATERIAL)
+        for light in (-.1,1.1,float('nan'),float('inf')):
+            with self.assertRaises(ValueError): pack_triangles([Triangle(vertices,light=light)])
+        with self.assertRaises(ValueError): pack_triangles([Triangle(vertices,None,color=65536)])
+        client=Client.__new__(Client); client._features=7
+        client.command=lambda *args: self.fail('material capability must be checked before upload')
+        for tri in (Triangle(vertices,None),Triangle(vertices,light=.5)):
+            with self.assertRaises(RuntimeError): client.present([tri])
+
+    def test_host_face_lighting(self):
+        face=((0,0,0),(1,0,0),(0,1,0))
+        self.assertEqual(face_light(face,(0,0,1)),1)
+        self.assertEqual(face_light(face,(0,0,-1)),.2)
+        self.assertEqual(face_light(face,(1,0,0)),.2)
+        self.assertEqual(face_light(face,(0,0,-1),two_sided=True),1)
+        self.assertAlmostEqual(face_light(face,(0,1,1)),.2+.8/math.sqrt(2))
+        for bad in ((0,0,0),(float('nan'),0,1)):
+            with self.assertRaises(ValueError): face_light(face,bad)
+        with self.assertRaises(ValueError): face_light(((0,0,0),)*3)
+        triangles=cube(.63,lighting=True,materials='mixed')
+        self.assertTrue(any(t.texture is None for t in triangles))
+        self.assertTrue(any(t.texture is not None for t in triangles))
+        self.assertTrue(all(0<=t.light<=1 for t in triangles))
+        self.assertTrue(any(t.light<1 for t in triangles))
+        prepare_scene(triangles)
+
     def test_feature_negotiation(self):
         for supported in (False,True):
             client=Client.__new__(Client); client._features=None; calls=[]

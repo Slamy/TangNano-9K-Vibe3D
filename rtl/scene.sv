@@ -171,7 +171,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                           $signed(word_buffer[31:16])>RENDER_WIDTH*16 || $signed(word_buffer[31:16])< -RENDER_WIDTH*16)) ||
                         ((word_index==6 || word_index==8 || word_index==10) &&
                          ($signed(word_buffer)>134217728 || $signed(word_buffer)< -134217728)) ||
-                        (word_index==17 && (word_buffer[1:0]>2 || word_buffer[31:24]!=0 ||
+                        (word_index==17 && (word_buffer[31:24]>128 ||
                          (word_buffer[3] && (word_buffer[13:4]>=RENDER_WIDTH || word_buffer[23:14]>=RENDER_WIDTH ||
                                            word_buffer[13:4]>word_buffer[23:14]))));
     localparam [26:0] DRAW_CHECK=27'd1<<3, PAYLOAD_WAIT3=27'd1<<4;
@@ -253,7 +253,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                         4: begin
                             reply_data[23:8]<=predicted_max; reply_data[39:24]<={7'd0,busiest_line}; reply_length<=5;
                         end
-                        5: begin reply_data[23:8]<=16'd7; reply_length<=3; end
+                        5: begin reply_data[23:8]<=16'd15; reply_length<=3; end
                         default: reply_length<=1;
                     endcase
                     state<=REPLY_LAUNCH;

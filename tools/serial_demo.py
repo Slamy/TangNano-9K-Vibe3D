@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import struct
 import time
-from vibe3d import RENDER_WIDTH, Client, DeviceError, Triangle, Vertex, image_texture
+from vibe3d import face_light, RENDER_WIDTH, Client, DeviceError, Triangle, Vertex, image_texture
 
 FACES = (
     (0, 2, 3, 1),
@@ -33,7 +33,7 @@ def clip_polygon(points, distance):
     return result
 
 
-def cube(seconds):
+def cube(seconds,lighting=False,materials="textured"):
     ax = seconds * 2 * math.pi / (512 / 59.94006)
     ay = 3 * ax
     sx, cx, sy, cy = math.sin(ax), math.cos(ax), math.sin(ay), math.cos(ay)
@@ -45,6 +45,9 @@ def cube(seconds):
         points.append((tx, y * cx - tz * sx, y * sx + tz * cx + 5))
     triangles = []
     for face, quad in enumerate(FACES):
+        gain=face_light([points[i] for i in quad[:3]]) if lighting else 1.
+        solid=materials=="solid" or (materials=="mixed" and face%2==0)
+        color=(0xf800,0x07e0,0x001f,0xffe0,0xf81f,0x07ff)[face]
         polygon = [
             (*points[i], *uv) for i, uv in zip(quad, ((0, 0), (1, 0), (1, 1), (0, 1)))
         ]
@@ -74,7 +77,8 @@ def cube(seconds):
                         Vertex(x, y, q, uq / q, vq / q)
                         for x, y, q, uq, vq in (polygon[0], polygon[i], polygon[i + 1])
                     ),
-                    face % 3,
+                    None if solid else face % 3,
+                    color=color,light=gain,
                 )
             )
     return triangles
@@ -83,6 +87,8 @@ def cube(seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port")
+    parser.add_argument("--lighting",action="store_true",help="host-calculated flat ambient/diffuse lighting")
+    parser.add_argument("--materials",choices=("textured","solid","mixed"),default="textured")
     parser.add_argument(
         "--baud", type=int, default=3000000, help="must match FPGA build"
     )
@@ -128,7 +134,7 @@ def main():
             while not args.duration or time.monotonic() - start < args.duration:
                 frame_start = time.monotonic()
                 try:
-                    result = client.present(cube(frame_start - start))
+                    result = client.present(cube(frame_start - start,args.lighting,args.materials))
                 except DeviceError as error:
                     if error.status != 6:
                         raise

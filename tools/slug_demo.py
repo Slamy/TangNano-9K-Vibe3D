@@ -15,6 +15,8 @@ from serial_demo import clip_polygon
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
+# Sample well inside the grayscale region, away from grass at rows 32..47.
+GRAYSCALE_V=56.5/64
 
 
 def rotation(axis,angle):
@@ -132,7 +134,7 @@ class Slug:
                 points=sp[list(face)]; normal=np.cross(points[1]-points[0],points[2]-points[0]); normal/=np.linalg.norm(normal)
                 gray=round(7+7*max(0,normal@np.array([.2,-.4,.8944])))
                 u=(gray*4+1.5)/64
-                emit(points,[(u,.75)]*3,2,cull=appendage_lod>20)
+                emit(points,[(u,GRAYSCALE_V)]*3,2,cull=appendage_lod>20)
             eye_center=upper@np.array([0,0,2.15])+anchor
             # Deform the center with the body but keep the billboard circular
             # in camera space. Undo deform on offsets before the common camera.
@@ -164,15 +166,17 @@ class Slug:
                 pp=np.vstack((apex,ring)); pf=[(0,1+i,1+(i+1)%len(ring)) for i in range(len(ring))]
             else: pf=pupil['faces']
             pp=pp*np.array([6000/4096,6000/4096-.25*stretch,(6000/4096+.25*stretch)*blink(seconds)])
-            # Aim the geometric pupils at the viewer for this showcase. Their
-            # raised surface remains in front of the camera-facing eye plane.
-            pp=(pp[:,0,None]*toward+pp[:,1,None]*right+pp[:,2,None]*up)/deform+eye_center
-            # Render both sides: the source winding is outward along model +X;
-            # reduced radial rings may reverse it, and pupils have no back cap.
-            pupil_uv=((0,.25),(1,.25),(.5,0),(.5,.5))
+            # Pupil meshes face the model's +X (head) direction. Their
+            # orientation must remain fixed as the camera orbits; only the
+            # white eye sprites are camera-facing. Preserve pupil dimensions
+            # during the body's breathing deformation.
+            pp=pp/deform+eye_center
+            # Keep the keyed disk inside atlas rows 0..31, including the
+            # reciprocal lookup's small perspective reconstruction error.
+            pupil_uv=((.5/64,.25),(63.5/64,.25),(.5,.5/64),(.5,31.5/64))
             for face in pf:
-                uv=[pupil_uv[i] for i in face] if appendage_lod<=20 else [(.02,.75)]*3
-                emit(pp[list(face)],uv,2,appendage_lod<=20,False)
+                uv=[pupil_uv[i] for i in face] if appendage_lod<=20 else [(.02,GRAYSCALE_V)]*3
+                emit(pp[list(face)],uv,2,appendage_lod<=20)
         if len(triangles)>64: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
         return triangles
 

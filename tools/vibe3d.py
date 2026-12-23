@@ -15,6 +15,7 @@ HELLO, GET_STATUS, GET_FEATURES = 0x01, 0x02, 0x03
 FEATURE_COLOR_KEY = 1
 FEATURE_RECTANGLE = 2
 FEATURE_PREPARED = 4
+FEATURE_MATERIAL = 8
 DRAW_PREPARED = 0x14
 WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
@@ -93,16 +94,38 @@ class Vertex:
     x: float
     y: float
     inv_z: float
-    u: float
-    v: float
+    u: float = 0.
+    v: float = 0.
 
 
 @dataclass(frozen=True)
 class Triangle:
     vertices: tuple[Vertex, Vertex, Vertex]
-    texture: int = 0
+    texture: int | None = 0
     color_key: bool = False
     rectangle: bool = False
+    color: int = 0xffff
+    light: float = 1.
+
+
+def face_light(points, light_direction=(-.4,.7,-1.), ambient=.2, diffuse=.8, two_sided=False):
+    """Flat Lambert lighting in world/camera space, before projection.
+
+    light_direction points FROM the face TOWARD the light in the same space.
+    Vertex winding determines the outward normal; no culling is performed.
+    """
+    if len(points)!=3 or any(len(p)!=3 for p in points) or len(light_direction)!=3:
+        raise ValueError('lighting needs three 3D points and a 3D light direction')
+    values=[v for p in points for v in p]+list(light_direction)+[ambient,diffuse]
+    if not all(math.isfinite(v) for v in values) or ambient<0 or diffuse<0:
+        raise ValueError('lighting inputs must be finite and strengths nonnegative')
+    a=[points[1][i]-points[0][i] for i in range(3)]
+    b=[points[2][i]-points[0][i] for i in range(3)]
+    n=(a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+    length=math.sqrt(sum(v*v for v in n))*math.sqrt(sum(v*v for v in light_direction))
+    if length==0: raise ValueError('lighting needs a nondegenerate face and nonzero light direction')
+    cosine=sum(n[i]*light_direction[i] for i in range(3))/length
+    return min(1.,ambient+diffuse*max(0.,abs(cosine) if two_sided else cosine))
 
 
 def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
@@ -122,8 +145,12 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
         overflow = False
         peak_gradient = 0
         for triangle in triangles:
-            if triangle.texture not in range(3):
-                raise ValueError('texture must be 0, 1 or 2')
+            if triangle.texture is not None and triangle.texture not in range(3):
+                raise ValueError('texture must be 0, 1, 2 or None')
+            if not isinstance(triangle.color,int) or not 0<=triangle.color<=65535:
+                raise ValueError('color must be RGB565')
+            if not math.isfinite(triangle.light) or not 0<=triangle.light<=1:
+                raise ValueError('light must be finite in [0,1]')
             if triangle.rectangle:
                 a,b,c=triangle.vertices
                 if not (a.x==c.x and a.y==b.y and b.x>a.x and c.y>a.y and a.inv_z==b.inv_z==c.inv_z):
@@ -136,7 +163,7 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                     raise ValueError('clip vertices to the viewport before submission')
                 if not 4 <= q <= 262143:
                     raise ValueError('scene depth/gradient range exceeds supported fixed-point precision')
-                points.append((x,y,q,round(max(0.,min(1.,v.u))*q),round(max(0.,min(1.,v.v))*q)))
+                points.append((x,y,q,round(max(0.,min(1.,v.u))*q) if triangle.texture is not None else 0,round(max(0.,min(1.,v.v))*q) if triangle.texture is not None else 0))
             dx1,dy1=points[1][0]-points[0][0],points[1][1]-points[0][1]
             dx2,dy2=points[2][0]-points[0][0],points[2][1]-points[0][1]
             area=dx1*dy2-dx2*dy1
@@ -152,7 +179,14 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                         gradient=((abs(numerator)<<16)//area)*(-1 if numerator<0 else 1)
                         peak_gradient=max(peak_gradient,abs(gradient))
                         overflow |= not -(1<<31)<=gradient<(1<<31)
-            records.append(struct.pack('<BB', triangle.texture, int(bool(triangle.color_key)) | (int(bool(triangle.rectangle))<<1)) + b''.join(struct.pack('<hhIII',*p) for p in points))
+            gain=round(triangle.light*128)
+            flags=int(bool(triangle.color_key)) | (int(bool(triangle.rectangle))<<1)
+            if gain!=128: flags|=4|((gain&31)<<3)
+            if triangle.texture is None:
+                points[0]=(*points[0][:3],triangle.color,0)
+            slot=3 if triangle.texture is None else triangle.texture
+            if gain!=128: slot|=(gain>>5)<<2
+            records.append(struct.pack('<BB',slot,flags)+b''.join(struct.pack('<hhIII',*p) for p in points))
         if not overflow:
             return records
         # Keep a margin for the rounding changes caused by requantization.
@@ -168,9 +202,16 @@ def prepare_record(record: bytes) -> bytes:
     their error over 480 lines is < 481/2**EDGE_FRAC pixels. RTL corrects the
     estimate using the exact biased edge equation, preserving top-left rules.
     """
-    if len(record)!=50 or record[0]>2 or record[1]&~3:
+    if len(record)!=50 or record[0]>15:
         raise ValueError('invalid triangle record')
+    gain=((record[0]>>2)<<5)|(record[1]>>3) if record[1]&4 else 128
+    if not record[1]&4 and (record[1]&0xf8 or record[0]&12): raise ValueError('invalid lighting flags')
+    solid=(record[0]&3)==3
     p=[struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)]
+    color=p[0][3] if solid else 0
+    if solid:
+        if color>65535 or p[0][4] or any(v[3] or v[4] for v in p[1:]): raise ValueError('invalid solid color record')
+        p=[(x,y,q,0,0) for x,y,q,u,v in p]
     for x,y,q,u,v in p:
         if not (0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 and 4<=q<=262143 and 0<=u<=q and 0<=v<=q):
             raise ValueError('invalid quantized vertex')
@@ -187,7 +228,8 @@ def prepare_record(record: bytes) -> bytes:
     words[2:5]=p[0][2:5]
     left=(x[0]+7)//16; right=(x[1]-9)//16
     empty=area<16 or (rectangle and left>right)
-    words[17]=record[0]|((record[1]&1)<<2)|(int(rectangle)<<3)
+    words[17]=(record[0]&3)|((record[1]&1)<<2)|(int(rectangle)<<3)
+    if record[1]&4: words[17]|=(gain+1)<<24
     if rectangle and not empty: words[17]|=(left<<4)|(right<<14)
     if empty:
         words[0]=1  # Empty Y interval [1,0]; still consumes a descriptor slot.
@@ -218,6 +260,7 @@ def prepare_record(record: bytes) -> bytes:
                 g=(abs(n)<<16)//area*(-1 if n<0 else 1)
                 if not -(1<<31)<=g<(1<<31): raise ValueError('gradient overflow')
                 words[11+attr*2+axis]=g
+    if solid: words[13]=color
     return struct.pack('<24I',*(v&0xffffffff for v in words))
 
 
@@ -260,6 +303,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedSce
     features=FEATURE_PREPARED
     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
+    if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
     bins=tuple(bin_packets(records))
     return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins)
 

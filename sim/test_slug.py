@@ -2,6 +2,7 @@
 """Asset, skinning, animation and workload checks for the portable slug demo."""
 from pathlib import Path
 import sys
+import math
 import unittest
 import numpy as np
 from PIL import Image
@@ -51,6 +52,63 @@ class SlugTests(unittest.TestCase):
         self.assertTrue(np.all(palette[48:,:4]==0))
         self.assertIn(1,palette[:32])
 
+    def test_pupils_face_head_and_cull_back_faces(self):
+        for appendage_lod,front_count in ((20,4),(32,8),(44,16)):
+            slug=Slug(); slug.appendage_lod=appendage_lod
+            counts=[]
+            for azimuth in (0,math.pi):
+                slug.azimuth=azimuth
+                # Body detail is independent; keep the original appendages
+                # below descriptor capacity while testing their winding.
+                triangles=slug.triangles(0,lod=12)
+                pupils=[t for t in triangles if t.texture==2 and
+                        (t.color_key or all(abs(v.u-.02)<1e-8 for v in t.vertices))]
+                counts.append(len(pupils))
+                for tri in pupils:
+                    a,b,c=tri.vertices
+                    self.assertLess((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x),0)
+            self.assertEqual(counts,[front_count,0])
+
+    def test_stalks_are_single_quads_and_do_not_sample_grass(self):
+        import serial_fixtures as reference
+        original_textures=reference.TEXTURES
+        textures=np.array([np.frombuffer(t,dtype='<u2') for t in self.slug.textures()])
+        reference.TEXTURES=textures
+        try:
+            for seconds in (0,1,8,15,19.9):
+                triangles=self.slug.triangles(seconds)
+                records=pack_triangles(triangles)
+                stalks=[(tri,record) for tri,record in zip(triangles,records)
+                        if tri.texture==2 and not tri.color_key and
+                        np.ptp([v.u for v in tri.vertices])<1e-12 and
+                        np.ptp([v.v for v in tri.vertices])<1e-12]
+                self.assertEqual(len(stalks),4)  # two faces per stalk, not duplicates
+                faces={tuple(sorted((round(v.x,8),round(v.y,8),round(v.inv_z,12))
+                                    for v in tri.vertices)) for tri,_ in stalks}
+                self.assertEqual(len(faces),4)
+                image=reference.raster([record for _,record in stalks],0x1083)
+                pixels=image[image!=0x1083]
+                self.assertGreater(len(pixels),0)
+                self.assertTrue(np.all(np.isin(pixels,textures[2].reshape(64,64)[56])))
+        finally: reference.TEXTURES=original_textures
+
+    def test_pupil_mask_does_not_sample_grass(self):
+        import serial_fixtures as reference
+        original_textures=reference.TEXTURES
+        reference.TEXTURES=np.array([np.frombuffer(t,dtype='<u2') for t in self.slug.textures()])
+        slug=Slug()
+        try:
+            for seconds in (0,4.2,4.34):
+                slug.azimuth=-seconds*2*math.pi/30  # keep a frontal view during blink
+                triangles=slug.triangles(seconds)
+                records=pack_triangles(triangles)
+                pupils=[record for tri,record in zip(triangles,records) if tri.texture==2 and tri.color_key]
+                image=reference.raster(pupils,0x1083)
+                pixels=image[image!=0x1083]
+                self.assertGreater(len(pixels),0)
+                self.assertTrue(np.all(pixels==1))
+        finally: reference.TEXTURES=original_textures
+
     def test_animation_and_budget(self):
         peak=0; supported_peak=0
         for i in range(720):
@@ -61,10 +119,12 @@ class SlugTests(unittest.TestCase):
             self.assertEqual(len(eyes),2)
             self.assertTrue(all(t.color_key and t.texture==1 for t in eyes))
             pupils=[t for t in triangles if t.texture==2 and t.color_key]
-            self.assertEqual(len(pupils),4)
+            self.assertLessEqual(len(pupils),4)
             self.assertTrue(all(t.color_key for t in pupils))
             # The raised ridge has different camera depths within each pupil.
-            self.assertTrue(any(np.ptp([v.inv_z for v in t.vertices])>1e-6 for t in pupils))
+            if pupils:
+                self.assertTrue(any(np.ptp([v.inv_z for v in t.vertices])>1e-6 for t in pupils))
+                self.assertTrue(all(0<v.u<1 and 0<v.v<.5 for t in pupils for v in t.vertices))
             peak=max(peak,budget_bound(pack_triangles(triangles)))
             supported=self.slug.triangles(i/20,scale=.30)
             supported_peak=max(supported_peak,budget_bound(pack_triangles(supported)))

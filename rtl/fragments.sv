@@ -7,6 +7,9 @@ module fragments (
     input wire valid,
     input wire [9:0] x,
     input wire [2:0] face,
+    input wire solid,
+    input wire [15:0] base_color,
+    input wire [7:0] light_gain,
     input wire texture_write,
     input wire [13:0] texture_address,
     input wire [15:0] texture_data,
@@ -65,11 +68,13 @@ module fragments (
     reg [35:0] pu4, pv4, pu5, pv5, pu6, pv6, pu7, pv7;
     reg [13:0] address8,address9;
     reg pass4, pass5, pass6, pass7, pass8, pass9,pass10,pass11,opaque11;
-    reg [15:0] color10,color11;
+    reg [15:0] color10;
+    reg [12:0] red11,blue11;
+    reg [13:0] green11;
     integer j;
     assign write_valid = enables[11] && pass11 && opaque11;
     assign write_x = xx[11];
-    always_comb write_color=color11;
+    always_comb write_color={red11[11:7],green11[12:7],blue11[11:7]};
     always @(posedge clk) begin
         if (clear) begin
             depth_even[clear_x[9:1]] <= 0;
@@ -91,10 +96,13 @@ module fragments (
             default: begin end
         endcase
         address9<=address8;
-        color11<=color10;
+        red11<=color10[15:11]*light_gain;
+        green11<=color10[10:5]*light_gain;
+        blue11<=color10[4:0]*light_gain;
         // A discarded texel must suppress BOTH color and depth writes.
         opaque11<=!ff[10][2] || color10!=16'd0;
-        case(address9[13:12])
+        if(solid) color10<=base_color;
+        else case(address9[13:12])
             0: color10<=texture0[address9[11:0]];
             1: color10<=texture1[address9[11:0]];
             default: color10<=texture2[address9[11:0]];
@@ -105,6 +113,8 @@ module fragments (
             xx[0] <= x;
             qq[0] <= sample_q;
             ff[0] <= face;
+            // Material is owned by the span engine and held through its
+            // twelve-clock drain. It is stable until all these pixels retire.
             // First normalize by either zero or nine bits, then determine the
             // remaining shift in a separate cycle (a nine-bit priority encoder).
             norm0 <= |sample_q[17:9] ? sample_q : sample_q << 9;
@@ -155,6 +165,12 @@ module fragments (
         end
     end
     // synthesis translate_off
+    reg [24:0] previous_material;
+    always @(posedge clk) begin
+        previous_material<={solid,light_gain,base_color};
+        if(!reset && (|enables) && previous_material!={solid,light_gain,base_color})
+            $fatal(1,"span material changed before shader drain");
+    end
     always @(posedge clk)
         if (!reset && clear && (clear_x[0] || clear_x >= RENDER_WIDTH))
             $fatal(1, "depth clear must address an even pixel pair");

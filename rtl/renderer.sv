@@ -24,9 +24,10 @@ module renderer #(parameter BUDGET_ONLY=0) (
     localparam RENDER_WIDTH=640;
     reg [63:0] remaining_mask;
     reg [1:0] bin_word, texture_id;
-    reg color_key, rectangle;
-    // Keep descriptor coefficients in packed registers. Some Gowin versions
-    // merge unpacked arrays with different descriptor sources incorrectly.
+    reg color_key, rectangle, solid;
+    reg [15:0] solid_color;
+    reg [7:0] light_gain;
+    // Flat registers avoid Gowin's incorrect merging of coefficient arrays.
     reg [95:0] edge_slope, edge_origin;
     reg [26:0] edge_first_line;
     reg signed [47:0] estimate_sum;
@@ -177,6 +178,9 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [3:0] span_cooldown;
     reg [9:0] span_x, span_end;
     reg [2:0] span_face;
+    reg span_solid;
+    reg [15:0] span_color;
+    reg [7:0] span_light;
     reg signed [31:0] span_accum[0:2], span_gx[0:2];
     wire span_ready=!clear_active && !span_active && span_cooldown==0;
     wire dispatch=state[19] && span_ready;
@@ -191,6 +195,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 span_x<=xmin;
                 span_end<=xmax;
                 span_face<={color_key,texture_id};
+                span_solid<=solid; span_color<=solid_color; span_light<=light_gain;
                 for(integer i=0;i<3;i=i+1) begin
                     span_accum[i]<=accum[i];
                     span_gx[i]<=gx[(i)*32+:32];
@@ -269,6 +274,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
         .valid(span_active),
         .x(span_x),
         .face(span_face),
+        .solid(span_solid),.base_color(span_color),.light_gain(span_light),
         .texture_write(texture_write), .texture_address(texture_address), .texture_data(texture_data),
         .q(span_accum[0]),
         .uq(span_accum[1]),
@@ -337,16 +343,19 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         if(take_descriptor) begin
                             ox<=prefetched[1][15:0]; oy<=prefetched[1][31:16];
                             for(integer i=0;i<3;i=i+1) begin
-                                base[(i)*18+:18]<=prefetched[2+i][17:0];
-                                ax[(i)*16+:16]<=prefetched[5+2*i][15:0]; by[(i)*16+:16]<=prefetched[5+2*i][31:16];
-                                ec[(i)*32+:32]<=prefetched[6+2*i];
-                                gx[(i)*32+:32]<=prefetched[11+2*i]; gy[(i)*32+:32]<=prefetched[12+2*i];
-                                edge_slope[(i)*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
-                                edge_origin[(i)*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
-                                edge_first_line[(i)*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
+                                base[i*18+:18]<=prefetched[2+i][17:0];
+                                ax[i*16+:16]<=prefetched[5+2*i][15:0]; by[i*16+:16]<=prefetched[5+2*i][31:16];
+                                ec[i*32+:32]<=prefetched[6+2*i];
+                                gx[i*32+:32]<=(prefetched[17][1:0]==3 && i!=0) ? 0 : prefetched[11+2*i];
+                                gy[i*32+:32]<=(prefetched[17][1:0]==3 && i!=0) ? 0 : prefetched[12+2*i];
+                                edge_slope[i*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
+                                edge_origin[i*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
+                                edge_first_line[i*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
                             end
                             texture_id<=prefetched[17][1:0]; color_key<=prefetched[17][2];
                             rectangle<=prefetched[17][3]; edge_no<=0;
+                            solid<=prefetched[17][1:0]==3; solid_color<=prefetched[13][15:0];
+                            light_gain<=prefetched[17][31:24]!=0 ? prefetched[17][31:24]-8'd1 : 8'd128;
                             if(prefetched[17][3]) begin
                                 xmin<=prefetched[17][13:4]; xmax<=prefetched[17][23:14]; state<=ST_20;
                             end else begin xmin<=0; xmax<=RENDER_WIDTH-1; state<=ST_3; end
@@ -446,7 +455,10 @@ module renderer #(parameter BUDGET_ONLY=0) (
                             default: begin end
                         endcase
                         case(attr_clock)
-                            4: accum[0]<=selected_origin_base+$signed(origin_sum[35:4]);
+                            4: begin
+                                accum[0]<=selected_origin_base+$signed(origin_sum[35:4]);
+                                if(solid) begin accum[1]<=0; accum[2]<=0; state<=ST_24; end
+                            end
                             6: accum[1]<=selected_origin_base+$signed(origin_sum[35:4]);
                             8: begin
                                 accum[2]<=selected_origin_base+$signed(origin_sum[35:4]);

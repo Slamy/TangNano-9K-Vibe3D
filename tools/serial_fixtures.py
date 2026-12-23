@@ -18,9 +18,12 @@ def raster(records,background=0):
     image=np.full((480,RENDER_WIDTH),background,np.uint16)
     depth=np.zeros((480,RENDER_WIDTH),np.int64)
     for record in records:
-        texture=record[0]
+        texture=record[0]&3
         points=np.array([struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)],dtype=np.int64)
         x,y,q,u,v=points.T
+        solid=texture==3
+        solid_color=int(u[0]) if solid else 0
+        if solid: u=np.zeros_like(u); v=np.zeros_like(v)
         area=int((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]))
         if area<16: continue
         mask=np.ones((480,RENDER_WIDTH),bool)
@@ -49,8 +52,10 @@ def raster(records,background=0):
         tx=np.clip((uu*reciprocal)>>(28-shift),0,63)
         ty=np.clip((vv*reciprocal)>>(28-shift),0,63)
         win=mask & (qq>depth)
-        colors=TEXTURES[texture,ty*64+tx]
+        colors=np.full((480,RENDER_WIDTH),solid_color,dtype=np.uint32) if solid else TEXTURES[texture,ty*64+tx].astype(np.uint32)
         if record[1]&1: win &= colors!=0
+        gain=((record[0]>>2)<<5)|(record[1]>>3) if record[1]&4 else 128
+        colors=((((colors>>11)*gain)>>7)<<11) | (((((colors>>5)&63)*gain)>>7)<<5) | (((colors&31)*gain)>>7)
         image[win]=colors[win]
         depth[win]=qq[win]
     return image
@@ -124,7 +129,7 @@ def main():
         return packet
     def scene(triangles,bg=0,name=None,status=0,native=False):
         # Fixture coordinates are authored against the former 320-wide view.
-        triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle) for t in triangles]
+        triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light) for t in triangles]
         records=pack_triangles(triangles)
         command(BEGIN_SCENE,struct.pack('<H',bg))
         for i in range(0,len(records),5):
@@ -167,6 +172,31 @@ def main():
         command(BEGIN_SCENE,b'\0\0')
         command(WRITE_BINS,payload,status=expected)
         command(PRESENT,status=3)
+    base_descriptor=prepare_records(pack_triangles([Triangle((Vertex(2,2,.2),Vertex(20,2,.2),Vertex(2,20,.2)))]))[0]
+    for flags in ((129<<24),(255<<24),(144<<24)):
+        command(BEGIN_SCENE,b'\0\0')
+        bad=bytearray(base_descriptor); struct.pack_into('<I',bad,17*4,flags)
+        command(DRAW_PREPARED,bad,status=5); command(PRESENT,status=3)
+    # Mixed material grid: every brightness level, solid/textured identity,
+    # transparency before lighting, and overlapping materials with varying q.
+    saved=TEXTURES[:,0].copy()
+    for slot,value in enumerate((0xffff,0,0xf81f)):
+        command(WRITE_TEXTURE,struct.pack('<BHBH',slot,0,1,value)); TEXTURES[slot,0]=value
+    def material_rect(x,y,q,texture=0,color=0xffff,light=1.,key=False,width=14,height=22):
+        return Triangle((Vertex(x,y,q),Vertex(x+width,y,q),Vertex(x,y+height,q)),texture,key,True,color,light)
+    mixed=[]
+    for level in range(17):
+        mixed.append(material_rect(4+level*18,10,.2,light=level/16))
+        mixed.append(material_rect(4+level*18,45,.2,None,light=level/16))
+    for i,(texture,color,key,light) in enumerate(((1,0xffff,True,1.),(0,0xffff,True,0.),
+                                                 (None,0xffff,True,0.),(None,0,False,1.),(None,0,True,1.))):
+        mixed.append(material_rect(10+i*58,110,.4,texture,color,light,key,width=40))
+        mixed.append(material_rect(10+i*58,110,.2,None,0x07e0,width=40))
+    mixed += [material_rect(210,205,.25,2,width=85,height=75),
+              Triangle((Vertex(210,200,.4),Vertex(300,215,.12),Vertex(235,285,.35)),None,False,False,0xffe0,.5)]
+    scene(mixed,0x1083,'materials')
+    for slot,value in enumerate(saved):
+        value=int(value); command(WRITE_TEXTURE,struct.pack('<BHBH',slot,0,1,value)); TEXTURES[slot,0]=value
     scene([],0x1234,'empty')
     for n,t in enumerate((0,.63,1.81)):
         scene(cube(t),0,f'cube{n}',native=True)
@@ -228,7 +258,7 @@ def main():
     # Full UV plane and boundary rounding for both rectangle orientations.
     scene([Triangle((Vertex(12.5,12.5,.2,0,0),Vertex(90.5,12.5,.2,1,0),Vertex(12.5,88.5,.2,0,1)),2,True,True),
            Triangle((Vertex(265.25,435.5,.2,1,1),Vertex(320,435.5,.2,0,1),Vertex(265.25,480,.2,1,0)),1,False,True)],0,'sprite_uv')
-    for flags,expected in ((4,2),(2,5)):
+    for flags,expected in ((8,2),(2,5)):
         command(BEGIN_SCENE,b'\0\0')
         record=bytearray(pack_triangles([tri(10,10,.2,0)])[0]); record[1]=flags
         command(DRAW_TRIANGLES,record,status=expected); command(PRESENT,status=3)
@@ -243,7 +273,7 @@ def main():
     # Short phase sweep keeps default textures and exercises commit and CDC.
     quick=[]
     qs=1000
-    prepared=prepare_records(pack_triangles([Triangle(tuple(Vertex(v.x*.8,v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle) for t in cube(.63)]))
+    prepared=prepare_records(pack_triangles([Triangle(tuple(Vertex(v.x*.8,v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light) for t in cube(.63)]))
     packets=[(HELLO,b''),(BEGIN_SCENE,b'\0\0')]
     packets += [(DRAW_PREPARED,b''.join(prepared[i:i+2])) for i in range(0,len(prepared),2)]
     packets += [(WRITE_BINS,bins) for bins in bin_packets(prepared)]
