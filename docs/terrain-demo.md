@@ -28,11 +28,14 @@ python3 tools/terrain_demo.py --preview build/terrain/gouraud.png --seconds 0
 python3 tools/terrain_demo.py --preview build/terrain/flat.png --shading flat
 python3 tools/terrain_demo.py --preview build/terrain/solid.png --solid
 python3 tools/terrain_demo.py --preview build/terrain/light-opposite.png --seconds 3
+python3 tools/terrain_demo.py --vertex-colors --preview build/terrain/undithered.png --preview-no-dither
 ```
 
 `--solid` uses an untextured jade-green material and skips the atlas upload.
 `--shading flat` uses each triangle's face normal; Gouraud is the default.
 Previews use the independent software rasterizer and need no serial device.
+The current bitstream and previews use [ordered dithering](dithering.md) to
+reduce banding; `--preview-no-dither` provides a software comparison only.
 The optional 256-sample FPGA mode retains the same projected display aspect.
 
 `--fps` defaults to 60; `--duration 10` stops after ten seconds. `--seconds`

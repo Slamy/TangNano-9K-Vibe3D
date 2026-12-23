@@ -18,7 +18,8 @@ interpolation, so lighting and black fog also work without extra FPGA math.
 This mode activates automatically when colours are present; setting
 `Triangle.gouraud=True` is optional. `Triangle.color` is unused in this mode.
 RGB565 channel values are rounded after host lighting, then interpolated with
-fractional precision and truncated/clamped to their native 5/6/5-bit outputs.
+fractional precision. The current shader uses [ordered dithering](dithering.md)
+when converting to native 5/6/5-bit outputs.
 
 The first implementation supports **untextured triangles**. Textured vertex
 colours, rectangles and UV wrapping cannot combine with this mode. Textured
@@ -54,22 +55,24 @@ existing blocks and unused material fields make this addition possible:
   per scene and the same two-clock descriptor reads.
 - Untextured materials reuse their unused U/V origins, gradients and span
   accumulators for red/green. The existing scalar Gouraud plane carries blue.
-- The existing 512-entry brightness-delay RAM widens from 8 to 24 bits. Its
-  RGB565 colour plus gain still fits in one physical BSRAM block.
+- The existing 512-entry brightness-delay RAM initially widened from 8 to 24
+  bits for RGB565 colour plus gain. Dithering now uses 32 bits for fractional
+  RGB plus gain, still within one physical BSRAM block.
 - Coverage, one-fragment-per-clock throughput and the twelve-clock shader drain
   retain their schedules. RGB uses the existing nine-clock attribute setup;
   constant-colour solids keep their five-clock shortcut. Existing multipliers
   apply unity gain to interpolated RGB; no DSP units are added.
 
-| Placed resource | Before | With vertex colours |
-|---|---:|---:|
-| Logic | 5,776 | 5,797 |
-| Registers | 4,452 | 4,454 |
-| BSRAM | 26 | 26 |
-| DSP | 5.75 | 5.75 |
+| Placed resource | Before | Vertex colours | With dithering |
+|---|---:|---:|---:|
+| Logic | 5,776 | 5,797 | 5,897 |
+| Registers | 4,452 | 4,454 | 4,460 |
+| BSRAM | 26 | 26 | 26 |
+| DSP | 5.75 | 5.75 | 5.75 |
 
-The placed 63 MHz build passes setup, hold, recovery, removal and pulse-width
-checks, with minimum setup slack +1.497 ns and estimated render Fmax 69.561 MHz.
+The current placed 63 MHz build with dithering passes setup, hold, recovery,
+removal and pulse-width checks, with minimum setup slack +0.887 ns and estimated
+render Fmax 66.727 MHz.
 These are implementation estimates; the operating clock remains 63 MHz.
 The saved pre-change bitstream/reports are under `build/vertex-colors/baseline/`.
 

@@ -232,6 +232,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg signed [17:0] span_illumination;
     reg signed [20:0] span_light_step;
     wire [7:0] pixel_light=span_illumination<0 ? 8'd0 : (span_illumination>=65536 ? 8'd128 : {1'b0,span_illumination[15:9]});
+    wire [7:0] pixel_blue=span_illumination<0 ? 8'd0 :
+        (span_illumination>=63488 ? 8'd248 : span_illumination[15:8]);
     reg [15:0] span_color;
     reg [7:0] span_light;
     wire signed [31:0] span_accum[0:2];
@@ -386,10 +388,10 @@ module renderer #(parameter BUDGET_ONLY=0) (
         .clear(clearing),
         .clear_x(clear_x),
         .valid(span_active && !cutoff),
-        .x(span_x),
+        .x(span_x),.y_low(y[1:0]),
         .face(span_face),
         .solid(span_solid),.base_color(span_color),.light_gain(span_light),
-        .gouraud(span_gouraud),.pixel_light(pixel_light),.vertex_color(span_vertex_color),
+        .gouraud(span_gouraud),.pixel_light(pixel_light),.pixel_blue(pixel_blue),.vertex_color(span_vertex_color),
         .wrap_uv(span_wrap),.wrap_region(span_wrap_region),
         .texture_write(texture_write), .texture_address(texture_address), .texture_data(texture_data),
         .q(span_accum[0]),

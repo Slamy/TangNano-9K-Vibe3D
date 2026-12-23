@@ -1,17 +1,18 @@
 `timescale 1ns / 1ps
-module fragments (
+module fragments #(parameter DITHER=1) (
     input wire clk,
     reset,
     input wire clear,
     input wire [9:0] clear_x,
     input wire valid,
     input wire [9:0] x,
+    input wire [1:0] y_low,
     input wire [2:0] face,
     input wire solid,
     input wire [15:0] base_color,
     input wire [7:0] light_gain,
     input wire gouraud,vertex_color,
-    input wire [7:0] pixel_light,
+    input wire [7:0] pixel_light,pixel_blue,
     input wire wrap_uv,
     input wire [20:0] wrap_region,
     input wire texture_write,
@@ -88,31 +89,42 @@ module fragments (
     wire [10:0] scaled_v = {tex_v,2'b00} + {3'd0,tex_v};
     reg pass4, pass5, pass6, pass7, pass8, pass9,pass10,pass11,opaque11;
     reg [15:0] color10;
-    reg [12:0] red11,blue11;
-    reg [13:0] green11;
+    reg [15:0] red11,green11,blue11;
+    reg [3:0] dither11;
     // The existing gain-delay block has room for RGB565 alongside gain.
     // Read-before-write addresses are ten clocks apart; no RAM is added.
-    (* ram_style="block" *) reg [23:0] light_delay[0:511] /* synthesis syn_ramstyle="block_ram" */;
+    (* ram_style="block" *) reg [31:0] light_delay[0:511] /* synthesis syn_ramstyle="block_ram" */;
     reg [3:0] light_pointer;
-    reg [23:0] delayed;
+    reg [31:0] delayed;
     wire [7:0] gain10=delayed[7:0];
-    // UV accumulators carry affine R/G in vertex-colour mode; the existing
-    // Gouraud accumulator carries B. Native RGB565 channel units round down.
-    wire [4:0] vertex_r=uq[31] ? 5'd0 : (uq[30] ? 5'd31 : uq[29:25]);
-    wire [5:0] vertex_g=vq[31] ? 6'd0 : (vq[30] ? 6'd63 : vq[29:24]);
-    wire [4:0] vertex_b=pixel_light>=124 ? 5'd31 : pixel_light[6:2];
-    wire [15:0] shaded_color=vertex_color ? delayed[23:8] : color10;
+    // Keep eight bits/channel through the delay and shading stages: 3/2/3
+    // fractional bits beyond RGB565. The native 512x32 RAM still fits one block.
+    wire [7:0] vertex_r=uq[31] ? 8'd0 : (uq[30] || uq[29:22]>=248 ? 8'd248 : uq[29:22]);
+    wire [7:0] vertex_g=vq[31] ? 8'd0 : (vq[30] || vq[29:22]>=252 ? 8'd252 : vq[29:22]);
+    wire [23:0] shaded_color=vertex_color ? delayed[31:8] :
+        {color10[15:11],3'b0,color10[10:5],2'b0,color10[4:0],3'b0};
+    // Keying uses undithered RGB565, preserving both old colour and depth
+    // semantics even when a tiny positive fraction rounds up after dithering.
+    wire keyed_zero=vertex_color ? {delayed[31:27],delayed[23:18],delayed[15:11]}==0 : color10==0;
     wire [3:0] light_read=light_pointer-4'd10;
     always @(posedge clk) begin
         if(reset) light_pointer<=0;
         else light_pointer<=light_pointer+1'b1;
-        light_delay[light_pointer]<={vertex_r,vertex_g,vertex_b,vertex_color ? 8'd128 : (gouraud ? pixel_light : light_gain)};
+        light_delay[light_pointer]<={vertex_r,vertex_g,pixel_blue,vertex_color ? 8'd128 : (gouraud ? pixel_light : light_gain)};
         delayed<=light_delay[light_read];
     end
     integer j;
     assign write_valid = enables[11] && pass11 && opaque11;
     assign write_x = xx[11];
-    always_comb write_color={red11[11:7],green11[12:7],blue11[11:7]};
+    // 4x4 Bayer ranks are two XORs and wiring. Complemented midpoint
+    // thresholds give unbiased ordered rounding, with exact integer endpoints.
+    wire [16:0] dither_r={1'b0,red11}+(DITHER ? {7'd0,dither11,6'b100000} : 17'd0);
+    wire [16:0] dither_g={1'b0,green11}+(DITHER ? {8'd0,dither11,5'b10000} : 17'd0);
+    wire [16:0] dither_b={1'b0,blue11}+(DITHER ? {7'd0,dither11,6'b100000} : 17'd0);
+    always_comb write_color={
+        dither_r>=31744 ? 5'd31 : dither_r[14:10],
+        dither_g>=32256 ? 6'd63 : dither_g[14:9],
+        dither_b>=31744 ? 5'd31 : dither_b[14:10]};
     always @(posedge clk) begin
         if (clear) begin
             depth_even[clear_x[9:1]] <= 0;
@@ -145,11 +157,12 @@ module fragments (
             3: index9<=atlas3[address8[11:0]];
             default: index9<=atlas4[address8[11:0]];
         endcase
-        red11<=shaded_color[15:11]*gain10;
-        green11<=shaded_color[10:5]*gain10;
-        blue11<=shaded_color[4:0]*gain10;
+        red11<=shaded_color[23:16]*gain10;
+        green11<=shaded_color[15:8]*gain10;
+        blue11<=shaded_color[7:0]*gain10;
+        dither11<=~{xx[10][0]^y_low[0],y_low[0],xx[10][1]^y_low[1],y_low[1]};
         // A discarded texel must suppress BOTH color and depth writes.
-        opaque11<=!ff[10][2] || shaded_color!=16'd0;
+        opaque11<=!ff[10][2] || !keyed_zero;
         if(solid) color10<=base_color;
         else color10<=palette[index9];
         if (reset) enables <= 0;

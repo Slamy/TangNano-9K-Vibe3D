@@ -17,7 +17,11 @@ ATLAS=decode(INDICES,PALETTE.astype('<u2').tobytes()).copy()
 
 def div(n,d): return (abs(n)//abs(d))*(-1 if (n<0)!=(d<0) else 1)
 
-def raster(records,background=0):
+BAYER=np.array(((0,8,2,10),(12,4,14,6),(3,11,1,9),(15,7,13,5)),dtype=np.int64)
+DITHER_RANK=BAYER[np.arange(480)[:,None]&3,np.arange(RENDER_WIDTH)[None,:]&3]
+
+
+def raster(records,background=0,dither=True):
     image=np.full((480,RENDER_WIDTH),background,np.uint16)
     depth=np.zeros((480,RENDER_WIDTH),np.int64)
     for record in records:
@@ -55,6 +59,8 @@ def raster(records,background=0):
             attributes.append(sample)
         qq,uu,vv=attributes
         rgb_rg=(np.clip(uu>>13,0,31)<<11)|(np.clip(vv>>12,0,63)<<5) if vertex_color else None
+        if vertex_color:
+            red8=np.clip(uu>>10,0,248);green8=np.clip(vv>>10,0,252)
         validq=np.clip(qq,1,262143)
         uu=np.clip(uu,0,262143 if wrapped else validq); vv=np.clip(vv,0,262143 if wrapped else validq)
         shift=np.maximum(0,17-np.floor(np.log2(validq)).astype(np.int64))
@@ -75,12 +81,23 @@ def raster(records,background=0):
             dx1,dx2,dy1,dy2=int(x[1]-x[0]),int(x[2]-x[0]),int(y[1]-y[0]),int(y[2]-y[0])
             lx,ly=div((a*dy2-b*dy1)<<13,area),div((dx1*b-dx2*a)<<13,area)
             offset=(int(vertex_gains[0])<<9)-((lx*int(x[0])+ly*int(y[0]))>>4)
-            gain=np.clip(offset+((lx*SX+ly*SY)>>4),0,65536)>>9
+            illumination=np.clip(offset+((lx*SX+ly*SY)>>4),0,65536)
+            gain=illumination>>9
         if vertex_color:
             colors=rgb_rg|np.clip(gain>>2,0,31)
             if record[1]&1: win &= colors!=0
+            blue8=np.clip(illumination>>8,0,248)
             gain=128
-        colors=((((colors>>11)*gain)>>7)<<11) | (((((colors>>5)&63)*gain)>>7)<<5) | (((colors&31)*gain)>>7)
+        else:
+            red8=(colors>>11)<<3;green8=((colors>>5)&63)<<2;blue8=(colors&31)<<3
+        # Midpoint thresholds spread fractional values across a fixed 4x4
+        # screen pattern. Exact black/white and integer channel codes remain exact.
+        dr=((15-DITHER_RANK)*64+32) if dither else 0
+        dg=((15-DITHER_RANK)*32+16) if dither else 0
+        r=np.clip((red8*gain+dr)>>10,0,31)
+        g=np.clip((green8*gain+dg)>>9,0,63)
+        b=np.clip((blue8*gain+dr)>>10,0,31)
+        colors=(r<<11)|(g<<5)|b
         image[win]=colors[win]
         depth[win]=qq[win]
     return image

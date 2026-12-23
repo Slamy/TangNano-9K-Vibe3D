@@ -53,6 +53,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lightin
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_dither.py > build/dither_host_test.log 2>&1
 	$(PYTHON) sim/test_vertex_colors.py > build/vertex_colors_host_test.log 2>&1
 	$(PYTHON) sim/test_terrain.py > build/terrain_host_test.log 2>&1
 	$(PYTHON) sim/test_fog.py > build/fog_test.log 2>&1
@@ -76,7 +77,7 @@ gowin: $(ASSETS)
 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
 program:
 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
-test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit cutoff lint
+test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit dither-unit cutoff lint
 clean:
 	rm -rf build impl
 
@@ -145,3 +146,9 @@ vertex-colors: build/serial_obj/Vserial_harness
 	$(PYTHON) sim/test_vertex_colors.py
 	$(PYTHON) tools/vertex_color_fixtures.py
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/vertex-colors/scene.commands --profile --max-cycles=1800; done | tee build/vertex-colors/rtl-test.log
+
+.PHONY: dither-unit
+build/dither_unit_obj/Vdither_unit: rtl/fragments.sv sim/dither_unit.sv $(ASSETS) | build
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-WIDTH --top-module dither_unit --Mdir build/dither_unit_obj rtl/fragments.sv sim/dither_unit.sv > build/dither_unit_compile.log 2>&1
+dither-unit: build/dither_unit_obj/Vdither_unit
+	$< | tee build/dither_unit_test.log

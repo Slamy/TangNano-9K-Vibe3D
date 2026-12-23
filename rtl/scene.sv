@@ -337,7 +337,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                             reply_data[23:8]<=generation; reply_data[39:24]<=16'hffff;
                             reply_data[55:40]<=16'hffff; reply_length<=7;
                         end
-                        5: begin reply_data[23:8]<=16'd2047; reply_length<=3; end
+                        5: begin reply_data[23:8]<=16'd4095; reply_length<=3; end
                         6: begin reply_data[23:8]<=generation;reply_length<=3;end
                         default: reply_length<=1;
                     endcase

@@ -106,14 +106,14 @@ class Terrain:
                     colors.append(((rgb[0]>>3)<<11)|((rgb[1]>>2)<<5)|(rgb[2]>>3));break
         return b''.join(bytes([row])*128 for row in range(160)),struct.pack('<256H',*(colors+[0]*96))
 
-    def preview(self,path,seconds=0):
+    def preview(self,path,seconds=0,dither=True):
         import numpy as np
         from PIL import Image
         import serial_fixtures as reference
         from atlas import decode
         from vibe3d import pack_triangles
         reference.ATLAS=decode(*self.atlas())
-        pixels=reference.raster(pack_triangles(self.triangles(seconds)),BACKGROUND)
+        pixels=reference.raster(pack_triangles(self.triangles(seconds)),BACKGROUND,dither=dither)
         rgb=np.stack(((pixels>>11)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=-1).astype('uint8')
         path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
         Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
@@ -177,14 +177,16 @@ def main(argv=None):
     p.add_argument('--vertex-colors',action='store_true',help='untextured RGB vertex gradients; requires the vertex-colour bitstream')
     p.add_argument('--shading',choices=('gouraud','flat'),default='gouraud')
     p.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='fixed framing scale in (0,1]; geometry stays at 64 triangles')
+    p.add_argument('--preview-no-dither',action='store_true',help='show the undithered comparison; requires --preview')
     p.add_argument('--benchmark',action='store_true',help='profile a full animation loop without a board')
     args=p.parse_args(argv)
     if not math.isfinite(args.fps) or args.fps<=0 or not math.isfinite(args.duration) or args.duration<0 or not math.isfinite(args.seconds) or args.baud<=0:
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
     try: terrain=Terrain(args.solid,args.shading,args.scale,args.vertex_colors)
     except ValueError as error: p.error(str(error))
+    if args.preview_no_dither and not args.preview: p.error('--preview-no-dither requires --preview')
     if args.preview:
-        terrain.preview(args.preview,args.seconds);print(f'Wrote {args.preview}');return
+        terrain.preview(args.preview,args.seconds,not args.preview_no_dither);print(f'Wrote {args.preview}');return
     if args.benchmark: benchmark(terrain);return
     with Client(args.port,args.baud) as client:
         # Check material/shading support before uploading the atlas.

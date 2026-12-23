@@ -48,7 +48,8 @@ module units;
     reg [9:0] clear_x=0,x=0;
     reg [2:0] face=0;
     reg solid=0,gouraud=0,vertex_color=0;
-    reg [7:0] pixel_light=128;
+    reg [7:0] pixel_light=128,pixel_blue=0;
+    reg [1:0] y_low=0;
     reg wrap_uv=0;
     reg [20:0] wrap_region=0;
     reg [15:0] base_color=16'hffff;
@@ -57,7 +58,7 @@ module units;
     wire write_valid;
     wire [9:0] write_x;
     wire [15:0] write_color;
-    fragments f(.*);
+    fragments #(.DITHER(0)) f(.*);
     integer writes=0;
     always @(posedge clk) if(write_valid) begin
         if(write_x>=256 || ^write_color===1'bx) $fatal(1,"invalid shader write");
