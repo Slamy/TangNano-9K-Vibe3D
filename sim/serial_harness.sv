@@ -9,10 +9,14 @@ module serial_harness (
     output wire [15:0] generation,predicted_max,actual_cycles,
     output wire [8:0] rendered_y,
     output wire render_done, prep_during_draw, fetch_during_prepare, three_stage_overlap,
-    output wire [26:0] command_state
+    output wire [31:0] command_state
 );
+`ifdef VIBE3D_DSP_MODEL
+    GSR GSR(.GSRI(1'b1));
+`endif
     assign render_width=640;
     video_core core (.render_clk(render_clk),.pixel_clk(pixel_clk),.reset_render(reset_render),.reset_pixel(reset_pixel),
+
         .uart_rx(uart_rx),.uart_tx(uart_tx),.red(red),.green(green),.blue(blue),.de(de),.hsync(hsync),.vsync(vsync),
         .x(),.y(raster_y),.video_x(video_x),.video_y(video_y),.geometry_ready(),.deadline_error(deadline_error),.max_cycles());
     assign generation=core.commands.generation;

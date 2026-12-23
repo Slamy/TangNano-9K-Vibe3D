@@ -19,12 +19,15 @@ FEATURE_MATERIAL = 8
 FEATURE_ATLAS = 16
 FEATURE_GOURAUD = 32
 FEATURE_WRAP = 64
+FEATURE_STREAM = 128
+FRAME_STREAM = 0x16
+MAX_FRAME_PAYLOAD = 8192
 DRAW_PREPARED = 0x14
 WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
 STATUS_NAMES = {1: 'unknown command', 2: 'invalid payload', 3: 'no usable staged scene',
                 4: 'triangle capacity exceeded', 5: 'invalid vertex or arithmetic overflow',
-                6: 'scanline rendering budget exceeded'}
+                6: 'scanline rendering budget exceeded', 7: 'frame baseline mismatch', 8: 'stream CRC failure'}
 
 
 def cobs_encode(data: bytes) -> bytes:
@@ -64,8 +67,8 @@ def cobs_decode(data: bytes) -> bytes:
 
 
 def encode_packet(opcode: int, sequence: int, payload: bytes = b'') -> bytes:
-    if len(payload) > 256:
-        raise ValueError('payload exceeds 256 bytes')
+    if len(payload) > (MAX_FRAME_PAYLOAD if opcode==FRAME_STREAM else 256):
+        raise ValueError('payload exceeds opcode limit')
     raw = struct.pack('<BBHH', VERSION, opcode, sequence, len(payload)) + payload
     return cobs_encode(raw + struct.pack('<H', binascii.crc_hqx(raw, 0xffff))) + b'\0'
 
@@ -75,7 +78,7 @@ def decode_packet(packet: bytes) -> tuple[int, int, bytes]:
     if len(raw) < 8:
         raise ValueError('short packet')
     version, opcode, sequence, length = struct.unpack_from('<BBHH', raw)
-    if version != VERSION or length > 256 or len(raw) != length + 8:
+    if version != VERSION or length > (MAX_FRAME_PAYLOAD if opcode==FRAME_STREAM else 256) or len(raw) != length + 8:
         raise ValueError('invalid header')
     if binascii.crc_hqx(raw[:-2], 0xffff) != struct.unpack_from('<H', raw, len(raw)-2)[0]:
         raise ValueError('CRC mismatch')
@@ -112,6 +115,7 @@ class Triangle:
     light: float = 1.
     gouraud: bool = False
     wrap: tuple[int, int, int, int] | None = None
+    cache_key: object = None
 
 
 def face_light(points, light_direction=(-.4,.7,-1.), ambient=.2, diffuse=.8, two_sided=False):
@@ -405,6 +409,7 @@ class PreparedScene:
     features: int
     packing_ms: float
     bins: tuple[bytes, ...]
+    cache_keys: tuple = ()
 
 
 def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedScene:
@@ -419,11 +424,14 @@ def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedSce
     if any(t.gouraud for t in triangles): features|=FEATURE_GOURAUD
     if any(t.wrap is not None for t in triangles): features|=FEATURE_WRAP
     bins=tuple(bin_packets(records))
-    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins)
+    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(t.cache_key for t in triangles))
 
 
 class Client:
-    def __init__(self, port: str | None = None, baud: int = BAUD, timeout: float = 2., retries: int = 3):
+    def __init__(self, port: str | None = None, baud: int = BAUD, timeout: float = 2., retries: int = 3, transport: str = "auto"):
+        if transport not in ("auto","stream","legacy"): raise ValueError("invalid transport")
+        self.transport=transport
+        self._stream_scene=None; self._stream_generation=None
         import serial
         if port is None:
             from serial.tools import list_ports
@@ -461,34 +469,86 @@ class Client:
         self.close()
 
     def command(self, opcode: int, payload: bytes = b'') -> bytes:
-        sequence = self.sequence
-        self.sequence = (sequence+1)&0xffff
-        packet = encode_packet(opcode, sequence, payload)
-        buffer = bytearray()
-        for _ in range(self.retries):
-            buffer.clear()
-            self.serial.write(b'\0'+packet)
-            deadline = time.monotonic() + self.timeout
-            while time.monotonic() < deadline:
-                # Wait for the first byte, then drain an available USB chunk.
-                # read(large_constant) would wait for the timeout on short ACKs.
+        sequence=self.sequence; self.sequence=(sequence+1)&65535
+        packet=b'\0'+encode_packet(opcode,sequence,payload)
+        profile=dict(tx_bytes=0,rx_bytes=0,retries=0,write_ms=0.,ack_wait_ms=0.)
+        self._command_profile=profile
+        for attempt in range(self.retries):
+            profile['retries']=attempt
+            buffer=bytearray(); started=time.perf_counter()
+            self.serial.write(packet); profile['tx_bytes']+=len(packet)
+            profile['write_ms']+=(time.perf_counter()-started)*1000
+            waiting=time.perf_counter(); deadline=time.monotonic()+self.timeout
+            retry_crc=False
+            while time.monotonic()<deadline and not retry_crc:
                 chunk=self.serial.read(max(1,getattr(self.serial,'in_waiting',0)))
+                profile['rx_bytes']+=len(chunk)
                 for value in chunk:
                     if value:
                         buffer.append(value)
                         if len(buffer)>267: buffer.clear()
                         continue
-                    try:
-                        response_op,response_seq,result=decode_packet(bytes(buffer))
+                    try: response_op,response_seq,result=decode_packet(bytes(buffer))
                     except ValueError:
-                        buffer.clear()
-                        continue
+                        buffer.clear(); continue
                     buffer.clear()
-                    if response_op!=opcode|0x80 or response_seq!=sequence or not result:
-                        continue
+                    if response_op!=opcode|0x80 or response_seq!=sequence or not result: continue
+                    profile['ack_wait_ms']+=(time.perf_counter()-waiting)*1000
+                    if result[0]==8 and opcode==FRAME_STREAM and attempt+1<self.retries:
+                        retry_crc=True; break
                     if result[0]: raise DeviceError(result[0],result)
                     return result
+            if not retry_crc: profile['ack_wait_ms']+=(time.perf_counter()-waiting)*1000
         raise TimeoutError(f'no response to command 0x{opcode:02x} on {self.serial.port}')
+
+    @property
+    def transport_name(self):
+        mode=getattr(self,'transport','legacy')
+        if mode=='legacy': return mode
+        supported=bool(self.get_features()&FEATURE_STREAM)
+        if mode=='stream' and not supported:
+            raise RuntimeError('frame streaming requires the updated FPGA bitstream; rebuild and program it')
+        return 'stream' if supported else 'legacy'
+
+    def stream_context(self):
+        if getattr(self,'_stream_generation',None) is None:
+            self._stream_generation=self.status()['generation']; self._stream_scene=None
+        return self._stream_scene,self._stream_generation
+
+    def _present_stream(self,scene,transfer=None):
+        from frame_codec import prepare_transfer,transfer_payload
+        base,generation=self.stream_context()
+        profile=dict(transport='stream',primitives=len(scene.records),pack_ms=scene.packing_ms,encode_ms=0.,
+                     tx_bytes=0,rx_bytes=0,retries=0,write_ms=0.,ack_wait_ms=0.)
+        started=time.perf_counter()
+        try:
+            for recovery in range(2):
+                if transfer is None or transfer.base_generation!=generation or transfer.scene!=scene or transfer.keyframe!=(base is None):
+                    t=time.perf_counter(); transfer=prepare_transfer(scene,base,generation)
+                    profile['encode_ms']+=(time.perf_counter()-t)*1000
+                try:
+                    self._command_profile={}
+                    try: result=self.command(FRAME_STREAM,transfer_payload(transfer))
+                    finally:
+                        for k,v in getattr(self,'_command_profile',{}).items(): profile[k]+=v
+                except DeviceError as error:
+                    if error.status!=7 or recovery: raise
+                    generation=struct.unpack_from('<H',error.payload,1)[0] if len(error.payload)>=3 else self.status()['generation']
+                    self._stream_scene=None; self._stream_generation=generation
+                    profile['retries']+=1
+                    base=None; transfer=None; continue
+                committed,cycles,line=struct.unpack_from('<HHH',result,1)
+                if committed!=(generation+1)&65535: raise ValueError('unexpected committed generation')
+                self._stream_generation=committed; self._stream_scene=scene
+                profile['keyframe']=transfer.keyframe
+                return dict(generation=committed,cycles=cycles,busiest_line=line)
+        except BaseException:
+            self._stream_scene=None; self._stream_generation=None
+            raise
+        finally:
+            profile['submit_ms']=(time.perf_counter()-started)*1000
+            profile['wire_min_ms']=profile.get('tx_bytes',0)*10000/self.capabilities['baud']
+            self.last_profile=profile
 
     def upload_atlas(self, indices: bytes, palette: bytes):
         if len(indices)!=128*160 or len(palette)!=512:
@@ -514,17 +574,21 @@ class Client:
     def present(self, triangles: list[Triangle], background: int = 0) -> dict:
         return self.present_prepared(prepare_scene(triangles,background))
 
-    def present_prepared(self, scene: PreparedScene) -> dict:
+    def present_prepared(self, scene: PreparedScene, transfer=None) -> dict:
         if scene.features and self.get_features() & scene.features != scene.features:
             raise RuntimeError('scene features require the updated FPGA bitstream; run make gowin and make program')
-        profile=dict(primitives=len(scene.records),pack_ms=scene.packing_ms)
+        if self.transport_name=='stream': return self._present_stream(scene,transfer)
+        self._stream_scene=None; self._stream_generation=None
+        profile=dict(transport='legacy',primitives=len(scene.records),pack_ms=scene.packing_ms)
         wire_bytes=0
         def timed_command(name,opcode,payload=b''):
             nonlocal wire_bytes
-            wire_bytes+=len(payload)+11+(len(payload)+8)//254
+            wire_bytes+=len(encode_packet(opcode,0,payload))+1
             started=time.perf_counter()
             try: return self.command(opcode,payload)
-            finally: profile[name]=profile.get(name,0)+(time.perf_counter()-started)*1000
+            finally:
+                profile[name]=profile.get(name,0)+(time.perf_counter()-started)*1000
+                for k,v in getattr(self,'_command_profile',{}).items(): profile[k]=profile.get(k,0)+v
         started=time.perf_counter()
         try:
             timed_command('begin_ms',BEGIN_SCENE,struct.pack('<H',scene.background))
@@ -535,9 +599,9 @@ class Client:
             result=timed_command('present_ms',PRESENT)
         finally:
             profile['submit_ms']=(time.perf_counter()-started)*1000
-            # Long nonzero COBS runs can add one byte; this is an
-            # upper estimate of request wire time, without retries or response bytes.
-            profile['wire_min_ms']=wire_bytes*10_000/self.capabilities['baud']
+            # Request wire time includes actual retransmissions when using
+            # the serial client; CPU-only command adapters use the byte estimate.
+            profile['wire_min_ms']=profile.get('tx_bytes',wire_bytes)*10_000/self.capabilities['baud']
             self.last_profile=profile
         generation,cycles,line=struct.unpack_from('<HHH',result,1)
         return dict(generation=generation,cycles=cycles,busiest_line=line)

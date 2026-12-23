@@ -8,6 +8,8 @@
     <File path="rtl/uart.sv" type="file.verilog" enable="1"/>
     <File path="rtl/serial_link.sv" type="file.verilog" enable="1"/>
     <File path="rtl/scene.sv" type="file.verilog" enable="1"/>
+    <File path="rtl/edge_estimate.sv" type="file.verilog" enable="1"/>
+    <File path="rtl/frame_stream.sv" type="file.verilog" enable="1"/>
     <File path="rtl/fragments.sv" type="file.verilog" enable="1"/>
     <File path="rtl/renderer.sv" type="file.verilog" enable="1"/>
     <File path="rtl/video_core.sv" type="file.verilog" enable="1"/>

@@ -9,6 +9,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     input wire [15:0] texture_data,
     input wire [15:0] background,
     output wire [10:0] descriptor_address,
+    output wire descriptor_read,bin_read,
     input wire [31:0] descriptor,
     output wire [7:0] bin_address,
     input wire [15:0] bin_data,
@@ -22,8 +23,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
     output reg [15:0] max_cycles
 );
     localparam RENDER_WIDTH=640;
+    reg [1:0] texture_id;
 
-    reg [1:0] bin_word, texture_id;
     reg color_key, rectangle, solid, gouraud, wrap_uv;
     reg [20:0] wrap_region;
     wire [20:0] pref_wrap={prefetched[9][31],prefetched[7][31],prefetched[5][31],
@@ -37,18 +38,21 @@ module renderer #(parameter BUDGET_ONLY=0) (
     // Flat registers avoid Gowin's incorrect merging of coefficient arrays.
     reg [95:0] edge_slope, edge_origin;
     reg [26:0] edge_first_line;
-    reg signed [47:0] estimate_sum;
-    reg signed [31:0] edge_floor, exact_edge;
+    wire signed [47:0] estimate_sum;
+    reg signed [20:0] edge_floor;
+    reg signed [29:0] exact_edge;
     reg [47:0] ax, by;
     reg signed [15:0] ox, oy;
     reg [95:0] ec, gx, gy;
     reg [53:0] base;
+
     reg [767:0] prefetch_bits;
     wire [31:0] prefetched[0:23];
     generate for(genvar w=0;w<24;w=w+1) begin: buffer_words
         assign prefetched[w]=prefetch_bits[w*32+:32];
     end endgenerate
-    reg [63:0] fetch_mask;
+    reg [15:0] fetch_mask;
+    reg [1:0] fetch_group;
     reg [10:0] fetch_base;
     reg [4:0] fetch_word;
     reg [31:0] fetched_data;
@@ -58,31 +62,44 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg fetch_issuing, fetch_exhausted;
     reg [2:0] fetch_valid;
     reg [4:0] fetch_tag1,fetch_tag2,fetch_tag3;
-    localparam PF_IDLE=0, PF_SCAN=1, PF_READ=2, PF_READY=3;
-    reg [1:0] fetch_state;
+    localparam PF_IDLE=0, PF_SCAN=1, PF_READ=2, PF_READY=3,PF_BIN_WAIT=4,PF_BIN_CAPTURE=5,PF_BIN_SETTLE=6;
+    reg [2:0] fetch_state;
     wire take_descriptor=state[2] && fetch_state==PF_READY;
+    assign descriptor_read=fetch_state==PF_READ && fetch_issuing;
+    assign bin_read=state[22] || state[23] || state[24] || fetch_state==PF_BIN_WAIT || fetch_state==PF_BIN_SETTLE || fetch_state==PF_BIN_CAPTURE;
     assign descriptor_address=fetch_base+fetch_word;
-    assign bin_address={y[8:3],2'b00}+bin_word;
+    assign bin_address={y[8:3],2'b00}+fetch_group;
     always @(posedge clk) begin
         fetched_data<=descriptor;
         fetch_tag1<=fetch_word; fetch_tag2<=fetch_tag1; fetch_tag3<=fetch_tag2;
         if(reset || fetch_state!=PF_READ) fetch_valid<=0;
         else fetch_valid<={fetch_valid[1:0],fetch_issuing};
         if(reset) begin
-            fetch_state<=PF_IDLE; fetch_mask<=0; fetch_base<=0;
+            fetch_state<=PF_IDLE;fetch_group<=0; fetch_mask<=0; fetch_base<=0;
             fetch_word<=0; fetch_issuing<=0; fetch_exhausted<=0;
+        end else if(line_start && !busy) begin
+            fetch_group<=0;fetch_state<=PF_IDLE;
         end else if(state[24]) begin
-            // Bin loading and traversal never overlap; share the same mask.
-            fetch_mask[bin_word*16+:16]<=bin_data;
+            fetch_mask<=bin_data;
         end else if(state[1]) begin
             fetch_base<=0; fetch_word<=0;
             fetch_issuing<=0; fetch_exhausted<=0; fetch_state<=PF_SCAN;
         end else case(fetch_state)
             PF_SCAN: begin
-                if(fetch_mask==0) begin fetch_exhausted<=1; fetch_state<=PF_IDLE; end
+                if(fetch_mask==0) begin
+                    if(fetch_group==3) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
+                    else begin
+                        fetch_group<=fetch_group+1'b1;
+                        fetch_base<=fetch_group==0 ? 11'd384 : (fetch_group==1 ? 11'd768 : 11'd1152);
+                        fetch_state<=PF_BIN_WAIT;
+                    end
+                end
                 else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24; end
                 else begin fetch_word<=0; fetch_issuing<=1; fetch_state<=PF_READ; end
             end
+            PF_BIN_WAIT: fetch_state<=PF_BIN_SETTLE;
+            PF_BIN_SETTLE: fetch_state<=PF_BIN_CAPTURE;
+            PF_BIN_CAPTURE: begin fetch_mask<=bin_data;fetch_state<=PF_SCAN;end
             PF_READ: begin
                 if(fetch_issuing) begin
                     if(fetch_word==23) fetch_issuing<=0;
@@ -154,7 +171,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
         pref_below_vertex[2]<=$signed(sub_y[15:0])>=pref_vertex_y2;
         if(take_descriptor) below_vertex<=pref_below_vertex;
     end
-    reg signed [31:0] edge_partial, selected_c;
+    reg signed [28:0] edge_partial;
+    reg signed [31:0] selected_c;
     reg signed [15:0] selected_a,edge_b_latched;
     reg edge_positive;
     reg signed [31:0] selected_origin_base;
@@ -199,9 +217,18 @@ module renderer #(parameter BUDGET_ONLY=0) (
     wire [7:0] pixel_light=span_illumination<0 ? 8'd0 : (span_illumination>=65536 ? 8'd128 : {1'b0,span_illumination[15:9]});
     reg [15:0] span_color;
     reg [7:0] span_light;
-    reg signed [31:0] span_accum[0:2], span_gx[0:2];
+    wire signed [31:0] span_accum[0:2];
+    reg signed [31:0] span_gx[0:2];
     wire span_ready=!clear_active && !span_active && span_cooldown==0;
     wire dispatch=state[19] && span_ready;
+    generate for(genvar a=0;a<3;a=a+1) begin: span_attributes
+        reg signed [31:0] value;
+        always @(posedge clk) begin
+            if(dispatch) value<=accum[a];
+            else if(span_active) value<=value+span_gx[a];
+        end
+        assign span_accum[a]=value;
+    end endgenerate
     always @(posedge clk) begin
         if(reset) begin
             span_active<=0;
@@ -218,13 +245,12 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 span_illumination<=illumination_at_start; span_light_step<=light_gx;
                 span_color<=solid_color; span_light<=light_gain;
                 for(integer i=0;i<3;i=i+1) begin
-                    span_accum[i]<=accum[i];
-                    span_gx[i]<=gx[(i)*32+:32];
+                    span_gx[i]<=gx[i*32+:32];
+
                 end
             end else if(span_active) begin
                 span_x<=span_x+1'b1;
                 span_illumination<=span_illumination+span_light_step;
-                for(integer i=0;i<3;i=i+1) span_accum[i]<=span_accum[i]+span_gx[i];
                 if(span_x==span_end) begin
                     span_active<=0;
                     // The last texel's transparency is known only at the end
@@ -265,14 +291,22 @@ module renderer #(parameter BUDGET_ONLY=0) (
         mul_b   <= select_b;
         product <= mul_a * mul_b;
     end
+    edge_estimate estimate_adder(.clk(clk),.reset(reset),
+        .enable(state[8] && crossing_edge[edge_no] && multiply_wait>=2),
+        .product(product),.origin(edge_origin[edge_no*32+:32]),.value(estimate_sum));
+    // Bounds/origins settle before attribute issue, including rectangles.
+    // Register the coordinate differences ahead of the DSP input mux.
+    reg signed [15:0] attribute_dx,attribute_dy;
+    always @(posedge clk) begin attribute_dx<=sub_x-$signed(ox);attribute_dy<=sub_y-$signed(oy);end
     reg [1:0] multiply_wait;
     always_comb begin
         select_a = 0;
         select_b = 0;
         case (1'b1)  // synthesis parallel_case
             state[8]: begin
-                select_a = edge_slope[(edge_no)*32+:32];
-                select_b = edge_line_delta[edge_no];
+                select_a = edge_slope[edge_no*32+:32];
+                select_b = $signed(edge_line_delta[edge_no]);
+
             end
             state[7]: begin
                 select_a = edge_b_latched;
@@ -287,21 +321,39 @@ module renderer #(parameter BUDGET_ONLY=0) (
             state[16]: if(!BUDGET_ONLY && attr_clock<6) begin
                 // Six products enter the shared DSP on consecutive clocks.
                 select_a=attr_clock[0] ? gy[(attr_clock[2:1])*32+:32] : gx[(attr_clock[2:1])*32+:32];
-                select_b=attr_clock[0] ? sub_y-$signed(oy) : sub_x-$signed(ox);
+                select_b=attr_clock[0] ? attribute_dy : attribute_dx;
+
             end
             default: begin
             end
         endcase
     end
-    reg signed [15:0] edge_line_delta[0:2];
+    reg signed [9:0] edge_line_delta[0:2];
     always @(posedge clk)
-        for(integer i=0;i<3;i=i+1) edge_line_delta[i]<=$signed({7'd0,y})-$signed({7'd0,edge_first_line[(i)*9+:9]});
-    reg signed [31:0] exact_next, bound_plus_one, bound_plus_two;
+        for(integer i=0;i<3;i=i+1) edge_line_delta[i]<=$signed({1'b0,y})-$signed({1'b0,edge_first_line[i*9+:9]});
+    reg signed [29:0] exact_next;
+    reg signed [20:0] bound_plus_one,bound_plus_two;
+
     always @(posedge clk) begin
         bound_plus_one<=edge_floor+1;
         bound_plus_two<=edge_floor+2;
     end
-    reg signed [31:0] rounded_bound;
+`ifdef VERILATOR
+    // Check the width proof against full-width arithmetic during pixel and
+    // admission simulations, including incoherent but range-valid descriptors.
+    wire signed [47:0] wide_estimate=product+$signed(edge_origin[edge_no]);
+    wire signed [47:0] wide_partial=$signed(product[31:0])+selected_c;
+    wire signed [47:0] wide_exact=edge_partial+$signed(product[31:0]);
+    wire signed [47:0] wide_next=exact_edge+($signed(selected_a)<<<4);
+    always @(posedge clk) if(!reset) begin
+        if(state[8] && crossing_edge[edge_no] && multiply_wait>=2)
+            assert(wide_estimate[47:37]=={11{wide_estimate[36]}}) else $fatal(1,"edge estimate width");
+        if(state[10]) assert(wide_partial[47:29]=={19{wide_partial[28]}}) else $fatal(1,"edge partial width");
+        if(state[11]) assert(wide_exact[47:30]=={18{wide_exact[29]}}) else $fatal(1,"edge equation width");
+        if(state[13]) assert(wide_next[47:30]=={18{wide_next[29]}}) else $fatal(1,"edge correction width");
+    end
+`endif
+    reg signed [20:0] rounded_bound;
     reg bound_low, bound_high, bound_updates;
     wire shader_write;
     wire [9:0] shader_x;
@@ -340,7 +392,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
             busy <= 0;
             done <= 0;
 
-            bin_word<=0; texture_id<=0; color_key<=0;
+             texture_id<=0; color_key<=0;
             cycles <= 0;
             max_cycles <= 0;
             edge_no <= 0;
@@ -360,7 +412,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         busy <= 1;
                         y <= line_y;
                                     cycles <= 0;
-                        bin_word<=0; state <= ST_BIN1;
+                         state <= ST_BIN1;
                     end
                     end
                     state[22]: begin
@@ -374,8 +426,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     state[24]: begin
                         state<=25'd1<<24;
  begin
-                        if(bin_word==3) state<=ST_1;
-                        else begin bin_word<=bin_word+1'b1; state<=ST_BIN1; end
+                        state<=ST_1;
                     end
                     end
                     state[1]: begin
@@ -417,7 +468,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         if(!crossing_edge[edge_no]) state<=ST_14;
                         else if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1;
                         else begin
-                            estimate_sum<=product+$signed(edge_origin[(edge_no)*32+:32]);
+
                             state<=ST_7;
                         end
                     end
@@ -429,11 +480,11 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         state<=ST_12;
                     end
                     state[10]: begin
-                        edge_partial<=product[31:0]+selected_c;
+                        edge_partial<=$signed(product[31:0])+selected_c;
                         state<=ST_13;
                     end
                     state[11]: begin
-                        exact_edge<=edge_partial+product[31:0];
+                        exact_edge<=edge_partial+$signed(product[31:0]);
                         state<=ST_15;
                     end
                     state[13]: begin

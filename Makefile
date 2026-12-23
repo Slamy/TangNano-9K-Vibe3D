@@ -7,11 +7,11 @@ VVP ?= vvp
 YOSYS ?= yosys
 JOBS ?= 4
 GOWIN_HOME ?= /opt/GOWIN/IDE
-CORE = rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
+CORE = rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
 VIDEO = $(CORE) rtl/video_core.sv
 RTL = $(VIDEO) rtl/tmds_encoder.sv rtl/hdmi_tx.sv rtl/top.sv
 ASSETS = assets/atlas.hex assets/palette.hex $(addprefix assets/atlas_,$(addsuffix .hex,0 1 2 3 4)) assets/sine.hex assets/reciprocal.hex assets/texture.hex assets/textures.hex assets/texture_0.hex assets/texture_1.hex assets/texture_2.hex
-VFLAGS = -Wno-WIDTH
+VFLAGS = --assert -Wno-WIDTH
 
 
 .PHONY: all assets test units serializer hdmi render reference video lint synth gowin program clean host serial precision slug slug-host slug-assets edge-walker
@@ -35,7 +35,8 @@ hdmi: build/hdmi_obj/Vhdmi_tx
 	$< | tee build/hdmi_test.log
 build/serial.commands build/serial-quick.commands build/serial-precision.commands &: tools/serial_fixtures.py tools/vibe3d.py tools/serial_demo.py $(ASSETS) | build
 	$(PYTHON) tools/serial_fixtures.py > build/serial-fixtures.log
-build/serial_obj/Vserial_harness: $(VIDEO) sim/serial.cpp sim/serial_harness.sv $(ASSETS) | build
+build/serial_obj/Vserial_harness: Makefile $(VIDEO) sim/serial.cpp sim/serial_harness.sv $(ASSETS) | build
+
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) --top-module serial_harness --Mdir build/serial_obj $(VIDEO) sim/serial_harness.sv $(CURDIR)/sim/serial.cpp > build/serial_compile.log 2>&1
 edge-walker: | build
 	$(PYTHON) sim/test_incremental_edges.py
@@ -52,6 +53,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/atlas.py to
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_stream.py > build/stream_host_test.log 2>&1
 	$(PYTHON) sim/test_host.py > build/host_test.log 2>&1
 serial: build/serial.commands build/serial-quick.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness | tee build/serial_test.log
@@ -68,6 +70,32 @@ gowin: $(ASSETS)
 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
 program:
 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
-test: units serializer hdmi host slug-host serial lint
+test: units serializer hdmi host slug-host serial stream stream-unit dsp-unit lint
 clean:
 	rm -rf build impl
+
+.PHONY: stream
+build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) build/render-config | build
+	$(PYTHON) tools/stream_fixtures.py > build/stream-fixtures.log
+stream: host build/stream.commands build/serial_obj/Vserial_harness
+	build/serial_obj/Vserial_harness 0 build/stream.commands --profile | tee build/stream_test.log
+
+.PHONY: stream-unit
+build/stream_unit_obj/Vstream_unit: Makefile rtl/frame_stream.sv sim/stream_unit.sv | build
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-WIDTH --top-module stream_unit --Mdir build/stream_unit_obj rtl/frame_stream.sv sim/stream_unit.sv > build/stream_unit_compile.log 2>&1
+stream-unit: build/stream_unit_obj/Vstream_unit
+	$< | tee build/stream_unit_test.log
+
+.PHONY: dsp-unit
+build/gowin-dsp-model.v: tools/dsp_model.py $(GOWIN_HOME)/simlib/gw1n/prim_sim.v | build
+	$(PYTHON) tools/dsp_model.py $(GOWIN_HOME)/simlib/gw1n/prim_sim.v > $@
+build/dsp_unit_obj/Vdsp_unit: Makefile rtl/edge_estimate.sv sim/dsp_unit.sv build/gowin-dsp-model.v | build
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal --top-module dsp_unit --Mdir build/dsp_unit_obj rtl/edge_estimate.sv sim/dsp_unit.sv build/gowin-dsp-model.v > build/dsp_unit_compile.log 2>&1
+dsp-unit: build/dsp_unit_obj/Vdsp_unit
+	$< | tee build/dsp_unit_test.log
+
+.PHONY: dsp-serial
+build/dsp_serial_obj/Vserial_harness: Makefile build/render-config rtl/render_config.svh $(VIDEO) sim/serial.cpp sim/serial_harness.sv build/gowin-dsp-model.v $(ASSETS) | build
+	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) -Wno-fatal -DVIBE3D_DSP_MODEL --top-module serial_harness --Mdir build/dsp_serial_obj $(VIDEO) sim/serial_harness.sv build/gowin-dsp-model.v $(CURDIR)/sim/serial.cpp > build/dsp_serial_compile.log 2>&1
+dsp-serial: build/slug.commands build/dsp_serial_obj/Vserial_harness
+	build/dsp_serial_obj/Vserial_harness 0 build/slug.commands | tee build/dsp_serial_test.log

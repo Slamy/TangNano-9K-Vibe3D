@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Animated PS1Slug showcase over UART, or an offline --preview image."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
+import multiprocessing
 from dataclasses import dataclass
 import json
 import math
@@ -50,7 +51,8 @@ class Slug:
         self.local=np.array(self.model['local'])
         self.inverse_bind=np.array(self.model['inverse_bind'])
         self.meshes={key:(np.c_[mesh['positions'],np.ones(len(mesh['positions']))],
-                          np.array(mesh['weights']),np.array(mesh['faces']),np.array(mesh['uv']))
+                          np.array(mesh['weights']),np.array(mesh['faces']),
+                          np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in mesh['uv']]))
                      for key,mesh in self.model['body'].items()}
 
     def shade(self,world_points):
@@ -94,7 +96,7 @@ class Slug:
         def camera(points):
             relative=np.array(points)*deform-center
             return np.column_stack((relative@right,relative@up,distance-relative@toward))
-        def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.,vertex_lights=None,wrap=None):
+        def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.,vertex_lights=None,wrap=None,cache_key=None):
             p=camera(points)
             if cull:
                 a,b=p[1]-p[0],p[2]-p[0]
@@ -106,14 +108,13 @@ class Slug:
                 if polygon: polygon=clip_polygon(polygon,d)
             for i in range(1,len(polygon)-1):
                 vertices=tuple(Vertex(x,y,q,uq/q,vq/q,gain) for x,y,q,uq,vq,gain in (polygon[0],polygon[i],polygon[i+1]))
-                triangles.append(Triangle(vertices,texture,key,color=color,light=light,gouraud=vertex_lights is not None,wrap=wrap))
+                triangles.append(Triangle(vertices,texture,key,color=color,light=light,gouraud=vertex_lights is not None,wrap=wrap,cache_key=(*cache_key,i-1) if cache_key is not None else None))
         ground=np.array([[-14,-9,0],[4,-9,0],[4,9,0],[-14,9,0]],dtype=float)/deform
         ground_uv=[(u*self.floor_repeat,v*self.floor_repeat) if self.floor_repeat else atlas_uv(u,v,*GRASS_RECT)
                    for u,v in ((0,0),(1,0),(1,1),(0,1))]
         for face in ((0,1,2),(0,2,3)):
-            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform),wrap=GRASS_RECT if self.floor_repeat else None)
+            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform),wrap=GRASS_RECT if self.floor_repeat else None,cache_key=('ground',face))
         _,_,faces,uvs=self.meshes[str(lod)]
-        uvs=np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in uvs])
         positions=self.body_positions(seconds,lod)
         gouraud=self.lighting and self.shading=="gouraud"
         vertex_lights=self.vertex_lighting(positions*deform,faces) if gouraud else np.ones(len(positions))
@@ -132,9 +133,9 @@ class Slug:
             for i in np.flatnonzero(area<0):
                 vertices=tuple(Vertex(float(sx[v]),float(sy[v]),float(q[v]),float(u*q[v]/q[v]),float(w*q[v]/q[v]),float(vertex_lights[v]))
                                for v,(u,w) in zip(faces[i],uvs[i]))
-                triangles.append(Triangle(vertices,light=1. if gouraud else self.shade(positions[faces[i]]*deform),gouraud=gouraud))
+                triangles.append(Triangle(vertices,light=1. if gouraud else self.shade(positions[faces[i]]*deform),gouraud=gouraud,cache_key=('body',lod,int(i),0)))
         else:
-            for face,uv in zip(faces,uvs): emit(positions[face],uv,light=1. if gouraud else self.shade(positions[face]*deform),vertex_lights=vertex_lights[face] if gouraud else None)
+            for index,(face,uv) in enumerate(zip(faces,uvs)): emit(positions[face],uv,light=1. if gouraud else self.shade(positions[face]*deform),vertex_lights=vertex_lights[face] if gouraud else None,cache_key=('body',lod,index))
         appendage_lod=self.appendage_lod
         for side in (-1,1):
             upper=(rotation(0,-side*.460194)@rotation(1,.306796))[:3,:3]
@@ -159,7 +160,7 @@ class Slug:
             for face in sf:
                 points=sp[list(face)]
                 brightness=face_light(points*deform,light_direction=(.2,-.4,.8944),ambient=7/15,diffuse=7/15)
-                emit(points,[(0,0)]*3,None,cull=appendage_lod>20,color=0,light=brightness)
+                emit(points,[(0,0)]*3,None,cull=appendage_lod>20,color=0,light=brightness,cache_key=('stalk',side,appendage_lod,tuple(face)))
             eye_center=upper@np.array([0,0,2.15])+anchor
             # Deform the center with the body but keep the billboard circular
             # in camera space. Undo deform on offsets before the common camera.
@@ -175,7 +176,7 @@ class Slug:
                 u0,u1=(left-x0)/(x1-x0),(rect_right-x0)/(x1-x0)
                 v0,v1=(top-y0)/(y1-y0),(bottom-y0)/(y1-y0)
                 u0,v0=atlas_uv(u0,v0,0,128,32,32); u1,v1=atlas_uv(u1,v1,0,128,32,32)
-                triangles.append(Triangle((Vertex(left,top,q,u0,v0),Vertex(rect_right,top,q,u1,v0),Vertex(left,bottom,q,u0,v1)),0,True,True))
+                triangles.append(Triangle((Vertex(left,top,q,u0,v0),Vertex(rect_right,top,q,u1,v0),Vertex(left,bottom,q,u0,v1)),0,True,True,cache_key=('eye',side)))
             pupil=self.model['pupil']; pp=np.array(pupil['positions'])
             if appendage_lod<=20:
                 # Replace the masked two-face diamond with a geometric
@@ -203,7 +204,7 @@ class Slug:
             pp=pp/deform+eye_center
             for face in pf:
                 # Solid black is opaque: it needs no color key or texture mask.
-                emit(pp[list(face)],[(0,0)]*3,None,color=0)
+                emit(pp[list(face)],[(0,0)]*3,None,color=0,cache_key=('pupil',side,appendage_lod,tuple(face)))
         if len(triangles)>64: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
         return triangles
 
@@ -226,22 +227,42 @@ class PreparedFrame:
     scene: PreparedScene
     prepare_ms: float
     seconds: float
+    transfer: object = None
+    cpu_ms: float = 0.
 
 
-def prepare_frame(slug, seconds, lod, scale):
-    started=time.perf_counter()
+def prepare_frame(slug, seconds, lod, scale, base=None, generation=None):
+    started=time.perf_counter(); cpu=time.process_time()
     scene=prepare_scene(slug.triangles(seconds,lod,scale),BACKGROUND)
-    return PreparedFrame(scene,(time.perf_counter()-started)*1000,seconds)
+    transfer=None
+    if generation is not None:
+        from frame_codec import prepare_transfer
+        transfer=prepare_transfer(scene,base,generation)
+    return PreparedFrame(scene,(time.perf_counter()-started)*1000,seconds,transfer,(time.process_time()-cpu)*1000)
+
+
+def _init_prepare_worker(slug):
+    global _worker_slug
+    _worker_slug=slug
+
+
+def _prepare_process_frame(seconds,lod,scale,base,generation):
+    return prepare_frame(_worker_slug,seconds,lod,scale,base,generation)
 
 
 def print_profile(samples):
     def average(key): return sum(p.get(key,0) for p in samples)/len(samples)
     print('Timing averages (ms): '
-          f'prepare {average("prepare_ms"):.2f} (pack {average("pack_ms"):.2f}, '
+          f'prepare {average("prepare_ms"):.2f} (CPU {average("prepare_cpu_ms"):.2f}, pack {average("pack_ms"):.2f}, '
           f'exposed wait {average("prepare_wait_ms"):.2f}); '
-          f'BEGIN {average("begin_ms"):.2f}; DRAW {average("draw_ms"):.2f}; '
-          f'PRESENT {average("present_ms"):.2f}; submit {average("submit_ms"):.2f}; '
-          f'request wire estimate {average("wire_min_ms"):.2f}')
+          f'submit {average("submit_ms"):.2f}; request wire {average("wire_min_ms"):.2f}; '
+          f'write {average("write_ms"):.2f}; ACK wait {average("ack_wait_ms"):.2f}; '
+          f'TX {average("tx_bytes"):.0f} B; RX {average("rx_bytes"):.0f} B; retries {average("retries"):.2f}; '
+          f'transport {samples[-1].get("transport","legacy")}')
+    if samples[-1].get('transport')=='legacy':
+        print(f'Legacy commands (ms): BEGIN {average("begin_ms"):.2f}; DRAW {average("draw_ms"):.2f}; '
+              f'BINS {average("bins_ms"):.2f}; PRESENT {average("present_ms"):.2f}')
+
 
 
 def main(argv=None):
@@ -259,6 +280,7 @@ def main(argv=None):
     parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='world-space direction toward the light; +X head, +Z up')
     parser.add_argument('--ambient',type=float,default=.25,help='ambient light strength (default .25)')
     parser.add_argument('--diffuse',type=float,default=.75,help='directional light strength (default .75)')
+    parser.add_argument('--transport',choices=('auto','stream','legacy'),default='auto',help='frame transfer protocol (default auto)')
     parser.add_argument('--profile',action='store_true',help='report CPU, command and presentation timings')
     parser.add_argument('--no-prefetch',action='store_true',help='prepare each frame synchronously for comparison')
     args=parser.parse_args(argv)
@@ -270,33 +292,38 @@ def main(argv=None):
     slug.appendage_lod=args.appendage_lod
     if args.preview:
         slug.preview(args.preview,args.time,args.lod,args.scale); print(f'Wrote {args.preview}'); return
-    with Client(args.port,args.baud) as client:
+    with Client(args.port,args.baud,transport=args.transport) as client:
         if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS):
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
         if slug.lighting and slug.shading=='gouraud' and not client.get_features()&FEATURE_GOURAUD:
             raise RuntimeError('Gouraud shading requires the new FPGA bitstream; rebuild/program or use --shading flat')
         if slug.floor_repeat and not client.get_features()&FEATURE_WRAP:
             raise RuntimeError('UV wrapping requires the new FPGA bitstream; rebuild/program or use --floor-repeat 0')
-        print('Connected:',client.capabilities)
+        print('Connected:',client.capabilities,'transport:',client.transport_name)
         client.upload_atlas(*slug.atlas())
+        initial_status=client.status(); initial_errors=initial_status['protocol_errors']
+        stream=client.transport_name=='stream'
         start=last=time.monotonic(); frames=0; lod=args.lod; scale=args.scale
         samples=[]; period=1/args.fps; pending=None
-        # Only the main thread touches Client/serial. The single CPU worker
-        # prepares an immutable next scene while serial reads release the GIL.
-        with ThreadPoolExecutor(max_workers=1,thread_name_prefix='slug-prepare') as worker:
+        # Spawn avoids inheriting a serial handle and isolates Python packing
+        # from serial ACK handling. Only one future is retained.
+        with ProcessPoolExecutor(max_workers=1,mp_context=multiprocessing.get_context('spawn'),
+                                 initializer=_init_prepare_worker,initargs=(slug,)) as worker:
             try:
                 while not args.duration or time.monotonic()-start<args.duration:
                     tick=time.monotonic(); prep_started=time.perf_counter()
+                    base,generation=client.stream_context() if stream else (None,None)
+                    expected_generation=(generation+1)&65535 if stream else None
                     if args.no_prefetch:
-                        frame=prepare_frame(slug,tick-start,lod,scale)
+                        frame=prepare_frame(slug,tick-start,lod,scale,base,generation)
                     else:
-                        if pending is None: pending=worker.submit(prepare_frame,slug,tick-start,lod,scale)
+                        if pending is None: pending=worker.submit(_prepare_process_frame,tick-start,lod,scale,base,generation)
                         frame=pending.result()
                         # One frame ahead, sampled from wall time: a slow serial
                         # link never turns elapsed-time animation into slow motion.
-                        pending=worker.submit(prepare_frame,slug,time.monotonic()-start+period,lod,scale)
+                        pending=worker.submit(_prepare_process_frame,time.monotonic()-start+period,lod,scale,frame.scene if stream else None,expected_generation)
                     prepare_wait_ms=(time.perf_counter()-prep_started)*1000
-                    try: result=client.present_prepared(frame.scene)
+                    try: result=client.present_prepared(frame.scene,frame.transfer)
                     except DeviceError as error:
                         if error.status!=6: raise
                         if not args.adaptive:
@@ -309,16 +336,22 @@ def main(argv=None):
                         else: raise
                         print(f'{error}; retrying with body LOD {lod}, scale {scale:.2f}')
                         continue
+                    if stream and result['generation']!=expected_generation and pending is not None:
+                        pending.cancel(); pending=None
                     if args.profile:
-                        samples.append(dict(client.last_profile,prepare_ms=frame.prepare_ms,prepare_wait_ms=prepare_wait_ms))
+                        samples.append(dict(client.last_profile,prepare_ms=frame.prepare_ms,prepare_wait_ms=prepare_wait_ms,prepare_cpu_ms=frame.cpu_ms))
                     frames+=1
                     if time.monotonic()-last>=2:
                         now=time.monotonic(); print(f'{frames/(now-last):.1f} scene updates/s; {result["cycles"]}/2000 clocks; body LOD {lod}; HDMI 60 Hz')
-                        if samples: print_profile(samples); samples.clear()
+                        if samples:
+                            print_profile(samples); samples.clear()
+                            current=client.status()
+                            print('Protocol errors since start:',(current['protocol_errors']-initial_errors)&65535)
                         frames=0; last=now
                     time.sleep(max(0,period-(time.monotonic()-tick)))
             except KeyboardInterrupt: pass
         if samples: print_profile(samples)
-        print('Final status:',client.status())
+        final=client.status(); print('Final status:',final)
+        print('Protocol errors during run:',(final['protocol_errors']-initial_errors)&65535)
 
 if __name__=='__main__': main()

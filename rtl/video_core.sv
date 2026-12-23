@@ -50,15 +50,17 @@ module video_core #(parameter UART_BAUD=3000000) (
     wire [15:0] texture_address;
     wire [15:0] texture_data;
     assign geometry_ready=1'b1;
+    wire descriptor_read,bin_read;
     scene #(.BAUD(UART_BAUD)) commands (
+
         .clk(render_clk),.reset(reset_render),.frame_start(frame_sync[1]!=frame_seen),
         .uart_rx(uart_rx),.uart_tx(uart_tx),.descriptor_address(descriptor_address),
-        .descriptor_data(descriptor_data),.bin_address(bin_address),.bin_data(bin_data),
+        .descriptor_data(descriptor_data),.renderer_busy(render_busy),.bin_address(bin_address),.bin_data(bin_data),
         .background(background),.texture_write(texture_write),.texture_address(texture_address),
         .texture_data(texture_data),.measured_max(max_cycles),.deadline_error(error_render || pixel_fault_sync[1]));
     renderer draw (
         .clk(render_clk),.reset(reset_render),.line_start(line_start),.line_y(job_y),
-        .background(background),.descriptor_address(descriptor_address),.descriptor(descriptor_data),
+        .background(background),.descriptor_address(descriptor_address),.descriptor(descriptor_data),.descriptor_read(descriptor_read),.bin_read(bin_read),
         .bin_address(bin_address),.bin_data(bin_data),.texture_write(texture_write),
         .texture_address(texture_address),.texture_data(texture_data),
         .busy(render_busy),.done(render_done),.write_valid(write_valid),.write_x(write_x),

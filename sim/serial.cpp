@@ -18,7 +18,7 @@ static uint16_t crc16(const std::vector<uint8_t>& data,size_t length) {
     for(size_t n=0;n<length;n++) { crc^=uint16_t(data[n])<<8; for(int j=0;j<8;j++) crc=crc&32768 ? (crc<<1)^0x1021 : crc<<1; }
     return crc;
 }
-static std::vector<uint8_t> decode(const std::vector<uint8_t>& data) {
+static std::vector<uint8_t> decode(const std::vector<uint8_t>& data,bool check_crc=true) {
     std::vector<uint8_t> raw;
     size_t i=0;
     while(i<data.size()) {
@@ -28,7 +28,7 @@ static std::vector<uint8_t> decode(const std::vector<uint8_t>& data) {
     }
     require(raw.size()>=8,"short response");
     require(raw[0]==1 && raw.size()==size_t(raw[4]+256*raw[5]+8),"response header");
-    require(crc16(raw,raw.size()-2)==(raw[raw.size()-2]+256*raw.back()),"response CRC");
+    require(!check_crc || crc16(raw,raw.size()-2)==(raw[raw.size()-2]+256*raw.back()),"response CRC");
     return raw;
 }
 int main(int argc,char** argv) {
@@ -43,7 +43,7 @@ int main(int argc,char** argv) {
     unsigned observed_generation=0,current_generation=0,latest_generation=65535,frame_count=0,checked_lines=0;
     unsigned worst=0;
     uint64_t overlap_cycles=0, fetch_overlap=0, triple_overlap=0;
-    uint64_t state_counts[27]={};
+    uint64_t state_counts[32]={};
     bool profile_commands=argc>3 && std::string(argv[3])=="--profile";
     auto step=[&]() {
         bool render=!freeze_render && time%6>=3,pixel=(time+phase)%15>=7;
@@ -55,7 +55,7 @@ int main(int argc,char** argv) {
             if(dut.prep_during_draw) overlap_cycles++;
             if(dut.fetch_during_prepare) fetch_overlap++;
             if(dut.three_stage_overlap) triple_overlap++;
-            for(unsigned i=0;i<27;i++) if(dut.command_state & (1u<<i)) state_counts[i]++;
+            for(unsigned i=0;i<32;i++) if(dut.command_state & (1u<<i)) state_counts[i]++;
             if(!allow_fault) require(!dut.deadline_error,"unexpected video deadline fault");
             if(dut.render_done && dut.generation) {
                 require(dut.actual_cycles<=dut.predicted_max,"budget underestimated actual line "+std::to_string(dut.rendered_y)+" actual "+std::to_string(dut.actual_cycles)+" predicted "+std::to_string(dut.predicted_max));
@@ -108,12 +108,21 @@ int main(int argc,char** argv) {
     while(std::getline(commands,line)) {
         std::istringstream input(line); int expected; std::string hex,capture;
         input>>expected>>hex>>capture;
-        int expected_count=-1; input>>expected_count;
+        int expected_count=-1,expected_generation=-1,expected_flags=-1; double limit_ms=0;
+        input>>expected_count>>expected_generation>>limit_ms>>expected_flags;
         received.clear();
+        if(hex=="delay") { clocks(expected_count);continue; }
+        if(hex=="reset") {
+            dut.reset_render=1;dut.reset_pixel=1;dut.uart_rx=1;clocks(10);
+            dut.reset_render=0;dut.reset_pixel=0;rx_phase=-1;clocks(10);
+            require(dut.generation==0,"reset did not clear stream generation");
+            continue;
+        }
         std::vector<uint8_t> packet;
         for(size_t i=0;i<hex.size();i+=2) packet.push_back(std::stoul(hex.substr(i,2),nullptr,16));
-        uint64_t command_start=time, before[27];
+        uint64_t command_start=time, before[32];
         std::copy(std::begin(state_counts),std::end(state_counts),before);
+        send(0); // Client prefixes commands with a resynchronizing delimiter.
         for(auto byte:packet) send(byte);
         uint64_t sent_time=time;
         std::vector<uint8_t> response;
@@ -126,11 +135,14 @@ int main(int argc,char** argv) {
             if(!byte) break;
             response.push_back(byte);
         }
+        if(limit_ms>0) require(double(time-command_start)/(6.0*63000.0)<=limit_ms,"stream missed 60 Hz update budget");
         auto raw=decode(response);
         std::vector<uint8_t> request_bytes(packet.begin(),packet.end()-1);
-        auto request=decode(request_bytes);
+        auto request=decode(request_bytes,false);
         require(raw[1]==(request[1]|0x80) && raw[2]==request[2] && raw[3]==request[3],"response sequence/opcode mismatch");
         require(raw[6]==expected,"wrong status command "+std::to_string(command_number)+": got "+std::to_string(raw[6])+" expected "+std::to_string(expected));
+        if(expected_generation>=0) require(dut.generation==expected_generation,"wrong generation command "+std::to_string(command_number));
+        if(expected_flags>=0) require(raw[1]==0x82 && raw[9]==expected_flags,"wrong staged scene flags");
         if(expected_count>=0) require(raw[1]==0x82 && raw[10]==expected_count,"replayed draw changed triangle count");
         if(profile_commands && raw[1]==0x92 && raw[6]==0)
             std::cout<<"ACCEPT clocks="<<(raw[9]+256*raw[10])<<" line="<<(raw[11]+256*raw[12])<<std::endl;
@@ -143,11 +155,11 @@ int main(int argc,char** argv) {
             unsigned baud=unsigned(raw[14])|(unsigned(raw[15])<<8)|(unsigned(raw[16])<<16)|(unsigned(raw[17])<<24);
             require(baud==UART_BAUD,"HELLO baud does not match test transport");
         }
-        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==127 && raw[8]==0,"wrong feature response");
-        if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12)) {
+        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==0,"wrong feature response");
+        if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12 || request[1]==0x16)) {
             auto ms=[](uint64_t ticks) { return double(ticks)/(6.0*63000.0); };
             auto cycles_ms=[&](unsigned i) { return double(state_counts[i]-before[i])/63000.0; };
-            std::cout<<"PROFILE op="<<unsigned(request[1])<<" bytes="<<packet.size()
+            std::cout<<"PROFILE op="<<unsigned(request[1])<<" bytes="<<(packet.size()+1)
                      <<" wire_ms="<<ms(sent_time-command_start)<<" total_ms="<<ms(time-command_start)
                      <<" setup_ms="<<cycles_ms(7)+cycles_ms(8)
                      <<" validation_ms="<<cycles_ms(17)+cycles_ms(18)+cycles_ms(25)+cycles_ms(26)

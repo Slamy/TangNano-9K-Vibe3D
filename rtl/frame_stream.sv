@@ -1,0 +1,231 @@
+`timescale 1ns/1ps
+// Word-pair XOR patches. Baselines always come from the immutable active scene.
+// A private scratch word keeps byte rotations off the Scene validation path.
+module frame_stream (
+    input wire clk,reset,start,abort,
+    input wire byte_valid,
+    input wire [7:0] byte_data,
+    output wire byte_pop,need_byte,
+    input wire [6:0] target_count,active_count,
+    input wire active_valid,
+    input wire [15:0] generation,
+    output reg header_take,
+    output reg [7:0] header_data,
+    output reg [2:0] header_index,
+    output reg done,replay,
+    output reg [3:0] error,
+    output reg read_valid,
+    output wire read_bin,
+    output reg [10:0] read_address,
+    input wire read_ready,read_response,
+    input wire [31:0] read_data,
+    output reg [31:0] word_buffer,
+    output wire write_valid,write_bin,
+    output reg [10:0] write_address,
+    output wire [31:0] write_data
+);
+    localparam [3:0] IDLE=4'd0;
+    localparam [3:0] HEADER=4'd1;
+    localparam [3:0] SOURCE=4'd2;
+    localparam [3:0] CONTROL=4'd3;
+    localparam [3:0] RUN=4'd4;
+    localparam [3:0] LOAD=4'd5;
+    localparam [3:0] READ_LO=4'd6;
+    localparam [3:0] WAIT_LO=4'd7;
+    localparam [3:0] READ_HI=4'd8;
+    localparam [3:0] WAIT_HI=4'd9;
+    localparam [3:0] FIND=4'd10;
+    localparam [3:0] LITERAL=4'd11;
+    localparam [3:0] WRITE_LO=4'd12;
+    localparam [3:0] WRITE_HI=4'd13;
+    localparam [3:0] ADVANCE=4'd14;
+    localparam [3:0] FINISH=4'd15;
+    reg [3:0] state;
+    reg keyframe,source_zero,is_bin,second;
+    reg target_next_low,target_current_low,base_low_ok,base_ok;
+    reg [7:0] source_base;
+    reg [5:0] record_index;
+    reg word_load;
+    reg [31:0] word_value;
+    reg byte_primed;
+    reg byte_zero,source_zero_byte,source_bad,flag_bad,count_bad,run_count_bad;
+    reg base_low_match,base_high_match,next_low_match,next_high_match,current_low_match,current_high_match;
+    reg [8:0] run_end;
+    reg [2:0] header_cursor;
+    reg block_last_word,record_last,scene_empty;
+    reg [6:0] word_index;
+    reg [3:0] mask,high_mask;
+    reg [4:0] run_words;
+    reg [1:0] lane;
+    reg [15:0] next_generation;
+    always @(posedge clk) next_generation<=generation+16'd1;
+    wire takes_byte=(state==HEADER) || (state==SOURCE) || (state==CONTROL) || (state==RUN) || (state==LITERAL) || (state==FINISH);
+    assign need_byte=takes_byte;
+    wire byte_accept=byte_valid && byte_primed;
+    assign byte_pop=byte_accept && takes_byte;
+    always @(posedge clk) begin
+        if(reset || abort || start) begin header_take<=0;header_index<=0;header_data<=0;end
+        else begin
+            header_take<=byte_accept && (state==HEADER);
+            if(byte_accept && (state==HEADER)) begin header_index<=header_cursor;header_data<=byte_data;end
+        end
+        block_last_word<=word_index==(is_bin ? 119 : 23);
+        record_last<={1'b0,record_index}+7'd1==target_count;
+        scene_empty<=target_count==0;
+    end
+    // Register the request when entering a RAM-read state. This keeps
+    // binary FSM decode out of the renderer's live RAM-address mux path.
+    always @(posedge clk) begin
+        if(reset || abort || start) read_valid<=0;
+        else if(((state==LOAD) && !source_zero) || ((state==WAIT_LO) && read_response && is_bin)) read_valid<=1;
+        else if(read_ready) read_valid<=0;
+    end
+`ifdef VERILATOR
+    always @(posedge clk) if(!reset && !abort && !start)
+        assert(read_valid==((state==READ_LO) || (state==READ_HI))) else $fatal(1,"baseline read request state");
+`endif
+    assign read_bin=is_bin;
+    always @(posedge clk) begin
+        if(reset) begin read_address<=0;write_address<=0;word_buffer<=0;end
+        else begin
+            if(state==LOAD) write_address<=is_bin ? {3'd0,word_index,1'b0} :
+                ({5'd0,record_index}<<4)+({5'd0,record_index}<<3)+word_index;
+            else if(state==WRITE_LO && is_bin) write_address[0]<=1;
+            if((state==LOAD)) read_address<=is_bin ? {3'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
+            else if((state==WAIT_LO) && read_response && is_bin) read_address[0]<=1;
+            if(word_load) word_buffer<=word_value;
+        end
+        if(reset || start || abort || byte_pop) byte_primed<=0;
+        else byte_primed<=byte_valid;
+        // The FIFO head is held for a complete clock before it can be popped.
+        // Arithmetic and comparisons finish here, ahead of the FSM enables.
+        byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
+        source_bad<=keyframe || byte_data[7:6]!=0 || byte_data>=active_count;
+        flag_bad<=byte_data>1;count_bad<=byte_data>64;
+        run_count_bad<=byte_data==0 || byte_data>8;
+        run_end<={2'd0,word_index}+{byte_data,1'b0};
+        base_low_match<=byte_data==generation[7:0];base_high_match<=byte_data==generation[15:8];
+        next_low_match<=byte_data==next_generation[7:0];next_high_match<=byte_data==next_generation[15:8];
+        current_low_match<=byte_data==generation[7:0];current_high_match<=byte_data==generation[15:8];
+    end
+    assign write_valid=(state==WRITE_LO) || (state==WRITE_HI);
+    assign write_bin=is_bin;
+    assign write_data=is_bin ? ((state==WRITE_HI) ? {16'd0,word_buffer[31:16]} : {16'd0,word_buffer[15:0]}) : word_buffer;
+    always_comb begin
+        word_load=0;word_value=0;
+        case(1'b1) // synthesis parallel_case
+            (state==LOAD): word_load=source_zero;
+            (state==WAIT_LO): begin word_load=read_response;word_value=read_data;end
+            (state==WAIT_HI): begin word_load=read_response;word_value={read_data[15:0],word_buffer[15:0]};end
+            (state==FIND), (state==LITERAL): begin
+                // Four byte rotations restore the original little-endian word.
+                // Only one eight-bit XOR is needed, with no lane-write mux.
+                word_load=(state==LITERAL) ? byte_accept : !mask[0];
+                word_value={word_buffer[7:0]^((state==LITERAL) ? byte_data : 8'd0),word_buffer[31:8]};
+            end
+            default: begin end
+        endcase
+    end
+    task automatic fail(input [3:0] code);
+        begin error<=code;done<=1;state<=FINISH; end
+    endtask
+    always @(posedge clk) begin
+        if(reset || abort) begin
+            state<=IDLE;done<=0;error<=0;replay<=0;header_cursor<=0;
+            keyframe<=0;source_zero<=0;is_bin<=0;second<=0;source_base<=0;record_index<=0;
+            word_index<=0;mask<=0;high_mask<=0;run_words<=0;lane<=0;
+            target_next_low<=0;target_current_low<=0;base_low_ok<=0;base_ok<=0;
+        end else if(start) begin
+            state<=HEADER;header_cursor<=0;done<=0;error<=0;replay<=0;
+            record_index<=0;word_index<=0;is_bin<=0;run_words<=0;
+        end else begin
+            state<=0;
+            case(state)
+            HEADER: begin state<=HEADER; if(byte_accept) begin
+                header_cursor<=header_cursor+1'b1;
+                case(header_cursor)
+                    0: if(flag_bad) fail(2); else keyframe<=byte_data[0];
+                    1: if(count_bad) fail(4);
+                    4: base_low_ok<=keyframe ? byte_zero : (active_valid && base_low_match);
+                    5: base_ok<=base_low_ok && (keyframe ? byte_zero : base_high_match);
+                    6: begin target_next_low<=next_low_match; target_current_low<=current_low_match; end
+                    7: begin
+                        if(target_next_low && next_high_match && base_ok) begin
+                            is_bin<=scene_empty;source_zero<=keyframe;
+                            state<=scene_empty ? CONTROL : SOURCE;
+                        end else if(target_current_low && current_high_match && active_valid) begin
+                            replay<=1;done<=1;state<=FINISH;
+                        end else fail(7);
+                    end
+                    default: begin end
+                endcase
+            end
+            end
+            SOURCE: begin state<=SOURCE; if(byte_accept) begin
+                if(source_zero_byte) source_zero<=1;
+                else if(source_bad) fail(2);
+                else begin source_zero<=0;source_base<=({2'd0,byte_data[5:0]}<<1)+{2'd0,byte_data[5:0]}; end
+                if(source_zero_byte || !source_bad) state<=CONTROL;
+            end
+            end
+            CONTROL: begin state<=CONTROL; if(byte_accept) begin
+                if(byte_zero) state<=RUN;
+                else begin mask<=byte_data[3:0];high_mask<=byte_data[7:4];second<=0;run_words<=0;state<=LOAD; end
+            end
+            end
+            RUN: begin state<=RUN; if(byte_accept) begin
+                if(run_count_bad || run_end>(is_bin ? 120 : 24)) fail(2);
+                else begin run_words<={byte_data[3:0],1'b0};mask<=0;state<=LOAD; end
+            end
+            end
+            LOAD: begin state<=LOAD; begin
+                lane<=0;
+                if(source_zero) state<=mask==0 ? WRITE_LO : FIND;
+                else state<=READ_LO;
+            end
+            end
+            READ_LO: begin state<=READ_LO; if(read_ready) state<=WAIT_LO;
+            end
+            WAIT_LO: begin state<=WAIT_LO; if(read_response) state<=is_bin ? READ_HI : (mask==0 ? WRITE_LO : FIND);
+            end
+            READ_HI: begin state<=READ_HI; if(read_ready) state<=WAIT_HI;
+            end
+            WAIT_HI: begin state<=WAIT_HI; if(read_response) state<=mask==0 ? WRITE_LO : FIND;
+            end
+            FIND: begin state<=FIND; if(mask[0]) state<=LITERAL;
+                  else begin
+                      mask<=mask>>1;
+                      if(lane==3) state<=WRITE_LO;else lane<=lane+1'b1;
+                  end
+            end
+            LITERAL: begin state<=LITERAL; if(byte_accept) begin
+                mask<=mask>>1;
+                if(lane==3) state<=WRITE_LO; else begin lane<=lane+1'b1;state<=FIND;end
+            end
+            end
+            WRITE_LO: begin state<=WRITE_LO; state<=is_bin ? WRITE_HI : ADVANCE;
+            end
+            WRITE_HI: begin state<=WRITE_HI; state<=ADVANCE;
+            end
+            ADVANCE: begin state<=ADVANCE; begin
+                if(block_last_word) begin
+                    word_index<=0;
+                    if(is_bin) begin done<=1;state<=FINISH;end
+                    else if(record_last) begin is_bin<=1;source_zero<=keyframe;state<=CONTROL;end
+                    else begin record_index<=record_index+1'b1;state<=SOURCE;end
+                end else begin
+                    word_index<=word_index+1'b1;
+                    if(run_words>1) begin run_words<=run_words-1'b1;state<=LOAD;end
+                    else if(run_words==1) begin run_words<=0;state<=CONTROL;end
+                    else if(!second) begin second<=1;mask<=high_mask;state<=LOAD;end
+                    else state<=CONTROL;
+                end
+            end
+            end
+            FINISH: begin state<=FINISH; if(byte_accept && error==0 && !replay) error<=2;
+            end
+            default: state<=IDLE;
+            endcase
+        end
+    end
+endmodule

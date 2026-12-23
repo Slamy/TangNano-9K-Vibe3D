@@ -1,0 +1,110 @@
+"""Lossless frame patches against immutable displayed descriptors (no serial I/O)."""
+from dataclasses import dataclass
+import struct
+
+ZERO_RECORD=bytes(96)
+ZERO_BINS=bytes(480)
+
+
+def patch_words(target, base):
+    if len(target)!=len(base) or len(target)%8: raise ValueError('patch blocks need word pairs')
+    a=struct.unpack('<%dI'%(len(target)//4),target)
+    b=struct.unpack('<%dI'%(len(base)//4),base)
+    out=bytearray(); run=0
+    for i in range(0,len(a),2):
+        ds=(a[i]^b[i],a[i+1]^b[i+1])
+        masks=[sum(bool((d>>(8*j))&255)<<j for j in range(4)) for d in ds]
+        if masks[0] or masks[1]:
+            if run: out.extend((0,run)); run=0
+            out.append(masks[0]|(masks[1]<<4))
+            for d,mask in zip(ds,masks):
+                out.extend((d>>(8*j))&255 for j in range(4) if mask&(1<<j))
+        else:
+            run+=1
+            if run==8: out.extend((0,run)); run=0
+    if run: out.extend((0,run))
+    return bytes(out)
+
+
+def unpatch_words(data, cursor, base):
+    """Independent bounds-checked software decoder, also used by fixture checks."""
+    result=bytearray(base); word=0; words=len(base)//4
+    def take():
+        nonlocal cursor
+        if cursor>=len(data): raise ValueError('truncated frame patch')
+        v=data[cursor]; cursor+=1; return v
+    while word<words:
+        control=take()
+        if not control:
+            count=take()
+            if not 1<=count<=8 or word+2*count>words: raise ValueError('invalid zero run')
+            word+=2*count
+        else:
+            for mask in (control&15,control>>4):
+                for lane in range(4):
+                    if mask&(1<<lane): result[word*4+lane]^=take()
+                word+=1
+    return bytes(result),cursor
+
+
+def bins_image(scene):
+    data=bytearray(480);covered=0
+    for p in scene.bins:
+        if len(p)<2: raise ValueError('short bin packet')
+        offset,count=p[:2]
+        if not 1<=count<=127 or offset+count>240 or len(p)!=2+2*count:
+            raise ValueError('invalid bin packet')
+        mask=((1<<count)-1)<<offset
+        if covered&mask: raise ValueError('overlapping bin packets')
+        data[offset*2:(offset+count)*2]=p[2:];covered|=mask
+    if covered!=(1<<240)-1: raise ValueError('frame requires all 240 bin words')
+    return bytes(data)
+
+
+def scene_keys(scene):
+    keys=getattr(scene,'cache_keys',())
+    return tuple(('slot',i) if not keys or keys[i] is None else ('key',keys[i]) for i in range(len(scene.records)))
+
+
+@dataclass(frozen=True)
+class PreparedTransfer:
+    scene: object
+    body: bytes
+    base_generation: int
+    keyframe: bool
+
+
+def prepare_transfer(scene, base, generation):
+    if len(scene.records)>64 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
+    lookup={key:i for i,key in enumerate(scene_keys(base))} if base is not None else {}
+    out=bytearray()
+    for key,record in zip(scene_keys(scene),scene.records):
+        source=lookup.get(key,128)
+        out.append(source)
+        out.extend(patch_words(record,base.records[source] if source!=128 else ZERO_RECORD))
+    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else ZERO_BINS))
+    return PreparedTransfer(scene,bytes(out),generation,base is None)
+
+
+def transfer_payload(transfer):
+    s=transfer.scene
+    return struct.pack('<BBHHH',int(transfer.keyframe),len(s.records),s.background,
+                       0 if transfer.keyframe else transfer.base_generation,(transfer.base_generation+1)&65535)+transfer.body
+
+
+def decode_transfer(payload, base, generation):
+    if len(payload)<8: raise ValueError('short frame header')
+    flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
+    if flags>1 or count>64 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+    if (flags and bgen!=0) or (not flags and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')
+    cursor=8; records=[]
+    for _ in range(count):
+        if cursor>=len(payload): raise ValueError('missing source')
+        source=payload[cursor];cursor+=1
+        if source==128: original=ZERO_RECORD
+        elif flags or source>=len(base.records): raise ValueError('invalid source descriptor')
+        else: original=base.records[source]
+        record,cursor=unpatch_words(payload,cursor,original);records.append(record)
+    bins,cursor=unpatch_words(payload,cursor,ZERO_BINS if flags else bins_image(base))
+    if cursor!=len(payload): raise ValueError('trailing frame data')
+    return tuple(records),bins,bg,target
