@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import struct
 import time
-from vibe3d import Client, DeviceError, Triangle, Vertex, image_texture
+from vibe3d import RENDER_WIDTH, Client, DeviceError, Triangle, Vertex, image_texture
 
 FACES = (
     (0, 2, 3, 1),
@@ -53,7 +53,7 @@ def cube(seconds):
             continue
         # Screen-space clipping interpolates q, uq, vq rather than affine UV.
         polygon = [
-            (360 + 337.5 * x / z, 240 - 400 * y / z, 1 / z, u / z, v / z)
+            (RENDER_WIDTH/2 + (400*RENDER_WIDTH/640) * x / z, 240 - 400 * y / z, 1 / z, u / z, v / z)
             for x, y, z, u, v in polygon
         ]
         a, b, c = polygon[:3]
@@ -61,7 +61,7 @@ def cube(seconds):
             continue
         for distance in (
             lambda p: p[0],
-            lambda p: 720 - p[0],
+            lambda p: RENDER_WIDTH - p[0],
             lambda p: p[1],
             lambda p: 480 - p[1],
         ):
@@ -84,7 +84,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port")
     parser.add_argument(
-        "--baud", type=int, default=1000000, help="must match FPGA build"
+        "--baud", type=int, default=3000000, help="must match FPGA build"
     )
     parser.add_argument(
         "--texture",
@@ -138,7 +138,7 @@ def main():
                 if time.monotonic() - last_report >= 2:
                     now = time.monotonic()
                     print(
-                        f'{frames/(now-last_report):.1f} scene updates/s; {result["cycles"]}/2002 clocks; HDMI 59.94 Hz'
+                        f'{frames/(now-last_report):.1f} scene updates/s; {result["cycles"]}/2000 clocks; HDMI 60 Hz'
                     )
                     frames = 0
                     last_report = now

@@ -21,31 +21,76 @@ module renderer #(parameter BUDGET_ONLY=0) (
     output reg [15:0] cycles,
     output reg [15:0] max_cycles
 );
-    reg [5:0] triangle;
-    reg [10:0] triangle_base;
+    localparam RENDER_WIDTH=640;
     reg [63:0] remaining_mask;
     reg [1:0] bin_word, texture_id;
+    reg color_key, rectangle;
+    reg signed [31:0] edge_slope[0:2], edge_origin[0:2];
+    reg [8:0] edge_first_line[0:2];
+    reg signed [47:0] estimate_sum;
+    reg signed [31:0] edge_floor, exact_edge;
     reg signed [15:0] ax[0:2], by[0:2], ox, oy;
     reg signed [31:0] ec[0:2], gx[0:2], gy[0:2];
     reg [17:0] base[0:2];
+    reg [767:0] prefetch_bits;
+    wire [31:0] prefetched[0:23];
+    generate for(genvar w=0;w<24;w=w+1) begin: buffer_words
+        assign prefetched[w]=prefetch_bits[w*32+:32];
+    end endgenerate
+    reg [63:0] fetch_mask;
+    reg [10:0] fetch_base;
     reg [4:0] fetch_word;
     reg [31:0] fetched_data;
     reg outside_y;
     always @(posedge clk) outside_y <= $signed(sub_y[15:0])<$signed(fetched_data[15:0]) ||
         $signed(sub_y[15:0])>$signed(fetched_data[31:16]);
-    reg fetch_issuing;
+    reg fetch_issuing, fetch_exhausted;
     reg [2:0] fetch_valid;
-    reg [4:0] fetch_tag1, fetch_tag2,fetch_tag3;
-    always @(posedge clk) begin
-        fetched_data <= descriptor;
-        fetch_tag1   <= fetch_word;
-        fetch_tag2   <= fetch_tag1;
-        fetch_tag3<=fetch_tag2;
-        if (reset || !state[3]) fetch_valid <= 0;
-        else fetch_valid <= {fetch_valid[1:0],fetch_issuing};
-    end
-    assign descriptor_address=triangle_base+fetch_word;
+    reg [4:0] fetch_tag1,fetch_tag2,fetch_tag3;
+    localparam PF_IDLE=0, PF_SCAN=1, PF_READ=2, PF_READY=3;
+    reg [1:0] fetch_state;
+    wire take_descriptor=state[2] && fetch_state==PF_READY;
+    assign descriptor_address=fetch_base+fetch_word;
     assign bin_address={y[8:3],2'b00}+bin_word;
+    always @(posedge clk) begin
+        fetched_data<=descriptor;
+        fetch_tag1<=fetch_word; fetch_tag2<=fetch_tag1; fetch_tag3<=fetch_tag2;
+        if(reset || fetch_state!=PF_READ) fetch_valid<=0;
+        else fetch_valid<={fetch_valid[1:0],fetch_issuing};
+        if(reset) begin
+            fetch_state<=PF_IDLE; fetch_mask<=0; fetch_base<=0;
+            fetch_word<=0; fetch_issuing<=0; fetch_exhausted<=0;
+        end else if(state[1]) begin
+            fetch_mask<=remaining_mask; fetch_base<=0; fetch_word<=0;
+            fetch_issuing<=0; fetch_exhausted<=0; fetch_state<=PF_SCAN;
+        end else case(fetch_state)
+            PF_SCAN: begin
+                if(fetch_mask==0) begin fetch_exhausted<=1; fetch_state<=PF_IDLE; end
+                else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24; end
+                else begin fetch_word<=0; fetch_issuing<=1; fetch_state<=PF_READ; end
+            end
+            PF_READ: begin
+                if(fetch_issuing) begin
+                    if(fetch_word==23) fetch_issuing<=0;
+                    else fetch_word<=fetch_word+1'b1;
+                end
+                if(fetch_valid[2]) begin
+                    prefetch_bits[fetch_tag3*32+:32]<=fetched_data;
+                    // Header bounds from word zero are registered before
+                    // controlling the wide candidate-mask update at word one.
+                    if(fetch_tag3==1 && outside_y) begin
+                        fetch_issuing<=0; fetch_mask<=fetch_mask>>1;
+                        fetch_base<=fetch_base+11'd24; fetch_state<=PF_SCAN;
+                    end else if(fetch_tag3==23) fetch_state<=PF_READY;
+                end
+            end
+            PF_READY: if(take_descriptor) begin
+                fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24;
+                fetch_state<=PF_SCAN;
+            end
+            default: begin end
+        endcase
+    end
     localparam integer STATE_COUNT = 25;
     localparam [STATE_COUNT-1:0] ST_0 = 25'd1 << 0;
     localparam [STATE_COUNT-1:0] ST_1 = 25'd1 << 1;
@@ -73,10 +118,27 @@ module renderer #(parameter BUDGET_ONLY=0) (
     // Explicit one-hot bits keep decode out of arithmetic and write enables.
     reg [STATE_COUNT-1:0] state;
     reg [8:0] y;
-    reg [9:0] clear_x, pixel_x;
-    reg [1:0] edge_no, component;
+    reg [9:0] clear_x;
+    reg [1:0] edge_no;
+    reg [3:0] attr_clock;
     reg [9:0] xmin, xmax;
-    reg signed [31:0] d;
+    // A convex triangle crosses a scanline at exactly two edges. Descriptor
+    // fetch gives these pipelined comparisons time to settle before clipping.
+    reg signed [15:0] pref_vertex_y1,pref_vertex_y2;
+    reg [2:0] pref_below_vertex,below_vertex;
+    wire [2:0] crossing_edge={below_vertex[2]^below_vertex[0],
+                              below_vertex[1]^below_vertex[2],
+                              below_vertex[0]^below_vertex[1]};
+    // These words arrive well before the last coefficient. Resolve crossing
+    // flags in the fetch stage instead of spending preparation clocks on them.
+    always @(posedge clk) begin
+        pref_vertex_y1<=$signed(prefetched[1][31:16])-$signed(prefetched[5][15:0]);
+        pref_vertex_y2<=$signed(prefetched[1][31:16])+$signed(prefetched[9][15:0]);
+        pref_below_vertex[0]<=$signed(sub_y[15:0])>=$signed(prefetched[1][31:16]);
+        pref_below_vertex[1]<=$signed(sub_y[15:0])>=pref_vertex_y1;
+        pref_below_vertex[2]<=$signed(sub_y[15:0])>=pref_vertex_y2;
+        if(take_descriptor) below_vertex<=pref_below_vertex;
+    end
     reg signed [31:0] edge_partial, selected_c;
     reg signed [15:0] selected_a,edge_b_latched;
     reg edge_positive;
@@ -86,18 +148,63 @@ module renderer #(parameter BUDGET_ONLY=0) (
         edge_b_latched<=by[edge_no];
         // Look ahead at edge changes so the registered DSP input needs no extra clocks.
         if(state[12] && edge_no!=2) edge_b_latched<=by[edge_no+1'b1];
-        if(state[3] && fetch_valid[2] && fetch_tag3==17) edge_b_latched<=by[0];
+        if(take_descriptor) edge_b_latched<=prefetched[5][31:16];
         selected_c <= ec[edge_no];
         edge_positive <= selected_a > 0;
-        selected_origin_base <= $signed({2'b0, base[component], 12'b0});
+        selected_origin_base <= $signed({2'b0, base[attr_clock>=7 ? 2 : (attr_clock>=5 ? 1 : 0)], 12'b0});
     end
     reg signed [47:0] tmp;
     reg signed [47:0] origin_sum;
     reg signed [31:0] accum[0:2];
-    reg [15:0] span_length;
-    always @(posedge clk) span_length<={6'd0,xmax}-{6'd0,xmin}+16'd1;
-    wire [15:0] clock_charge=BUDGET_ONLY && state[19] ? span_length : 16'd1;
-    reg [3:0] drain;
+    // Clearing uses independent color/depth ports while bins and the first
+    // descriptor are fetched and prepared. Dispatch waits for its completion.
+    reg clear_active;
+    always @(posedge clk) begin
+        if(reset) begin clear_active<=0; clear_x<=0; end
+        else if(line_start && !busy) begin clear_active<=1; clear_x<=0; end
+        else if(clear_active) begin
+            if(clear_x==RENDER_WIDTH-2) clear_active<=0;
+            else clear_x<=clear_x+2'd2;
+        end
+    end
+    // One prepared span may wait in the setup registers while the previous
+    // span draws. Pixel state is private: descriptor fetch can overwrite gx,
+    // attributes and material immediately after dispatch.
+    reg span_active;
+    reg [3:0] span_cooldown;
+    reg [9:0] span_x, span_end;
+    reg [2:0] span_face;
+    reg signed [31:0] span_accum[0:2], span_gx[0:2];
+    wire span_ready=!clear_active && !span_active && span_cooldown==0;
+    wire dispatch=state[19] && span_ready;
+    always @(posedge clk) begin
+        if(reset) begin
+            span_active<=0;
+            span_cooldown<=0;
+        end else begin
+            if(span_cooldown!=0) span_cooldown<=span_cooldown-1'b1;
+            if(dispatch) begin
+                span_active<=1;
+                span_x<=xmin;
+                span_end<=xmax;
+                span_face<={color_key,texture_id};
+                for(integer i=0;i<3;i=i+1) begin
+                    span_accum[i]<=accum[i];
+                    span_gx[i]<=gx[i];
+                end
+            end else if(span_active) begin
+                span_x<=span_x+1'b1;
+                for(integer i=0;i<3;i=i+1) span_accum[i]<=span_accum[i]+span_gx[i];
+                if(span_x==span_end) begin
+                    span_active<=0;
+                    // The last texel's transparency is known only at the end
+                    // of the shader. Wait for its depth write before another
+                    // span can read the same pixel; preparation overlaps this.
+                    span_cooldown<=12;
+                end
+            end
+        end
+    end
     wire signed [31:0] sub_y = $signed({1'b0, y, 4'b1000});
     wire signed [31:0] sub_x = (xmin <<< 4) + 8;
     reg signed [31:0] select_a;
@@ -116,63 +223,53 @@ module renderer #(parameter BUDGET_ONLY=0) (
         select_b = 0;
         case (1'b1)  // synthesis parallel_case
             state[8]: begin
+                select_a = edge_slope[edge_no];
+                select_b = edge_line_delta[edge_no];
+            end
+            state[7]: begin
                 select_a = edge_b_latched;
                 select_b = sub_y;
             end
-            state[16]: if(!BUDGET_ONLY) begin
-                select_a = gx[component];
-                select_b = sub_x - $signed(ox);
+            state[9], state[10]: begin
+                select_a = ax[edge_no];
+                select_b = {edge_floor[11:0],4'b1000};
             end
-            state[17]: if(!BUDGET_ONLY) begin
-                select_a = gy[component];
-                select_b = sub_y - $signed(oy);
+            state[16]: if(!BUDGET_ONLY && attr_clock<6) begin
+                // Six products enter the shared DSP on consecutive clocks.
+                select_a=attr_clock[0] ? gy[attr_clock[2:1]] : gx[attr_clock[2:1]];
+                select_b=attr_clock[0] ? sub_y-$signed(oy) : sub_x-$signed(ox);
             end
             default: begin
             end
         endcase
     end
-    reg div_start;
-    reg signed [63:0] div_num, div_den;
-    wire div_done;
-    wire signed [63:0] quotient, remainder;
-    divider #(
-        .DIVISOR_WIDTH  (17),
-        .NUMERATOR_WIDTH(29)
-    ) edge_div (
-        .clk(clk),
-        .reset(reset),
-        .start(div_start),
-        .numerator(div_num),
-        .denominator(div_den),
-        .busy(),
-        .done(div_done),
-        .quotient(quotient),
-        .remainder(remainder)
-    );
-    reg signed [31:0] bound_quotient, rounded_bound;
-    // With clipped Q4 vertices, |A|<=7680 and |d|<2^28.
-    // Thus |A|*16 fits 17 unsigned bits and signed d fits 29 bits.
-    reg [12:0] edge_magnitude;
-    always @(posedge clk) edge_magnitude<=selected_a[15] ? -selected_a[12:0] : selected_a[12:0];
-    reg signed [31:0] bound_adjustment;
+    reg signed [15:0] edge_line_delta[0:2];
+    always @(posedge clk)
+        for(integer i=0;i<3;i=i+1) edge_line_delta[i]<=$signed({7'd0,y})-$signed({7'd0,edge_first_line[i]});
+    reg signed [31:0] exact_next, bound_plus_one, bound_plus_two;
+    always @(posedge clk) begin
+        bound_plus_one<=edge_floor+1;
+        bound_plus_two<=edge_floor+2;
+    end
+    reg signed [31:0] rounded_bound;
     reg bound_low, bound_high, bound_updates;
     wire shader_write;
     wire [9:0] shader_x;
     wire [15:0] shader_color;
-    wire clearing = state[1];
+    wire clearing = clear_active;
     generate if (!BUDGET_ONLY) begin : pixels
     fragments shader (
         .clk(clk),
         .reset(reset),
         .clear(clearing),
         .clear_x(clear_x),
-        .valid(state[19]),
-        .x(pixel_x),
-        .face({1'b0,texture_id}),
+        .valid(span_active),
+        .x(span_x),
+        .face(span_face),
         .texture_write(texture_write), .texture_address(texture_address), .texture_data(texture_data),
-        .q(accum[0]),
-        .uq(accum[1]),
-        .vq(accum[2]),
+        .q(span_accum[0]),
+        .uq(span_accum[1]),
+        .vq(span_accum[2]),
         .write_valid(shader_write),
         .write_x(shader_x),
         .write_color(shader_color)
@@ -189,20 +286,17 @@ module renderer #(parameter BUDGET_ONLY=0) (
             state <= ST_0;
             busy <= 0;
             done <= 0;
-            div_start <= 0;
-            triangle <= 0; triangle_base<=0; remaining_mask<=0; bin_word<=0; texture_id<=0;
-            clear_x <= 0;
+
+            remaining_mask<=0; bin_word<=0; texture_id<=0; color_key<=0;
             cycles <= 0;
             max_cycles <= 0;
             edge_no <= 0;
-            component <= 0;
+            attr_clock <= 0;
             multiply_wait <= 0;
-            fetch_issuing <= 0;
-            fetch_word <= 0;
         end else begin
-            div_start <= 0;
+
             done <= 0;
-            if (busy) cycles <= cycles + clock_charge;
+            if (busy) cycles <= cycles + 16'd1;
             multiply_wait<=0;
                 state<=0;
                 case (1'b1)  // synthesis parallel_case
@@ -212,8 +306,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     if (line_start) begin
                         busy <= 1;
                         y <= line_y;
-                        clear_x <= 0;
-                        cycles <= 0;
+                                    cycles <= 0;
                         bin_word<=0; state <= ST_BIN1;
                     end
                     end
@@ -234,135 +327,76 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     end
                     end
                     state[1]: begin
-                        state<=25'd1<<1;
-
-                    if (clear_x == 718) begin
-                        triangle <= 0; triangle_base<=0;
-                        state <= ST_2;
-                    end else clear_x <= clear_x + 2'd2;
+                        state<=ST_2;
                     end
                     state[2]: begin
-                        state<=25'd1<<2;
-
-                    if (!remaining_mask[0]) state <= ST_30;
-                    else begin
-                        fetch_word <= 0;
-                        fetch_issuing <= 1;
-                        state <= ST_3;
-                    end
-                    end
-                    state[3]: begin
-                        state<=25'd1<<3;
- begin
-                        // Issue one word every clock, carrying its index alongside
-                        // the RAM/output-register pipeline. Consume one word/clock.
-                        if (fetch_issuing) begin
-                            if (fetch_word == 17) fetch_issuing <= 0;
-                            else fetch_word <= fetch_word + 1'b1;
-                        end
-                        if (fetch_valid[2]) begin
-                            case (fetch_tag3)
-                                1: begin
-                                    ox <= fetched_data[15:0];
-                                    oy <= fetched_data[31:16];
-                                end
-                                2:  base[0] <= fetched_data[17:0];
-                                3:  base[1] <= fetched_data[17:0];
-                                4:  base[2] <= fetched_data[17:0];
-                                5: begin
-                                    ax[0] <= fetched_data[15:0];
-                                    by[0] <= fetched_data[31:16];
-                                end
-                                6:  ec[0] <= fetched_data;
-                                7: begin
-                                    ax[1] <= fetched_data[15:0];
-                                    by[1] <= fetched_data[31:16];
-                                end
-                                8:  ec[1] <= fetched_data;
-                                9: begin
-                                    ax[2] <= fetched_data[15:0];
-                                    by[2] <= fetched_data[31:16];
-                                end
-                                10: ec[2] <= fetched_data;
-                                11: gx[0] <= fetched_data;
-                                12: gy[0] <= fetched_data;
-                                13: gx[1] <= fetched_data;
-                                14: gy[1] <= fetched_data;
-                                15: gx[2] <= fetched_data;
-                                16: gy[2] <= fetched_data;
-                                17: texture_id<=fetched_data[1:0];
-                                default: begin
-                                end
-                            endcase
-                            if (fetch_tag3 == 1 && outside_y)
-                                state <= ST_30;
-                            else if (fetch_tag3 == 17) begin
-                                xmin <= 0;
-                                xmax <= 719;
-                                edge_no <= 0;
-                                state <= ST_10;
+                        state<=ST_2;
+                        if(take_descriptor) begin
+                            ox<=prefetched[1][15:0]; oy<=prefetched[1][31:16];
+                            for(integer i=0;i<3;i=i+1) begin
+                                base[i]<=prefetched[2+i][17:0];
+                                ax[i]<=prefetched[5+2*i][15:0]; by[i]<=prefetched[5+2*i][31:16];
+                                ec[i]<=prefetched[6+2*i];
+                                gx[i]<=prefetched[11+2*i]; gy[i]<=prefetched[12+2*i];
+                                edge_slope[i]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
+                                edge_origin[i]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
+                                edge_first_line[i]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
                             end
-                        end
+                            texture_id<=prefetched[17][1:0]; color_key<=prefetched[17][2];
+                            rectangle<=prefetched[17][3]; edge_no<=0;
+                            if(prefetched[17][3]) begin
+                                xmin<=prefetched[17][13:4]; xmax<=prefetched[17][23:14]; state<=ST_20;
+                            end else begin xmin<=0; xmax<=RENDER_WIDTH-1; state<=ST_3; end
+                        end else if(fetch_exhausted) state<=ST_25;
                     end
-                    end
+                    // Settle local-line indices and registered DSP selectors after
+                    // atomically loading the prepared descriptor.
+                    state[3]: begin state<=ST_10; end
                     state[8]: begin
-                        state<=25'd1<<8;
- if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1; else begin
-                        edge_partial <= product[31:0] + selected_c;
-                        state <= ST_7;
-                    end
+                        state<=ST_10;
+                        if(!crossing_edge[edge_no]) state<=ST_14;
+                        else if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1;
+                        else begin
+                            estimate_sum<=product+$signed(edge_origin[edge_no]);
+                            state<=ST_7;
+                        end
                     end
                     state[7]: begin
-                        state<=25'd1<<7;
- begin
-                        d <= edge_partial + ($signed(selected_a) * 32'sd8);
-                        state <= ST_11;
-                    end
+                        edge_floor<=estimate_sum >>> 16;
+                        state<=ST_11;
                     end
                     state[9]: begin
-                        state<=25'd1<<9;
- begin
-                        if (selected_a == 0) begin
-                            if (d < 0) state <= ST_30;
-                            else state <= ST_14;
-                        end else begin
-                            div_num <= edge_positive ? -d : d;
-                            div_den<={47'd0,edge_magnitude,4'd0};
-                            div_start <= 1;
-                            state <= ST_12;
-                        end
-                    end
+                        state<=ST_12;
                     end
                     state[10]: begin
-                        state<=25'd1<<10;
-
-                    if (div_done) begin
-                        bound_quotient <= quotient[31:0];
-                        bound_adjustment<=edge_positive ?
-                            ((!div_num[63] && remainder!=0) ? 32'sd1 : 32'sd0) :
-                            ((div_num[63] && remainder!=0) ? -32'sd1 : 32'sd0);
-                        state <= ST_13;
-                    end
+                        edge_partial<=product[31:0]+selected_c;
+                        state<=ST_13;
                     end
                     state[11]: begin
-                        state<=25'd1<<11;
- begin
-                        rounded_bound<=bound_quotient+bound_adjustment;
-                        state <= ST_15;
-                    end
+                        exact_edge<=edge_partial+product[31:0];
+                        state<=ST_15;
                     end
                     state[13]: begin
-                        state<=25'd1<<13;
- begin
-                        bound_low <= rounded_bound < 0;
-                        bound_high <= rounded_bound > 719;
-                        bound_updates <= edge_positive ? rounded_bound > $signed(
-                            {22'b0, xmin}
-                        ) : rounded_bound < $signed(
-                            {22'b0, xmax}
-                        );
-                        state <= ST_16;
+                        exact_next<=exact_edge+($signed(selected_a)<<<4);
+                        state<=ST_5;
                     end
+                    state[5]: begin
+                        // Host floor coefficients underestimate the exact
+                        // intersection by less than one pixel. Correct using
+                        // the original biased edge equation, including ties.
+                        if(edge_positive)
+                            rounded_bound<=exact_edge>=0 ? edge_floor :
+                                (exact_next>=0 ? bound_plus_one : bound_plus_two);
+                        else
+                            rounded_bound<=exact_next>=0 ? bound_plus_one : edge_floor;
+                        state<=ST_4;
+                    end
+                    state[4]: begin
+                        bound_low <= rounded_bound < 0;
+                        bound_high <= rounded_bound > RENDER_WIDTH-1;
+                        bound_updates <= edge_positive ? rounded_bound > $signed({22'b0,xmin}) :
+                            rounded_bound < $signed({22'b0,xmax});
+                        state<=ST_16;
                     end
                     state[14]: begin
                         state<=25'd1<<14;
@@ -396,76 +430,55 @@ module renderer #(parameter BUDGET_ONLY=0) (
 
                     if (xmin > xmax) state <= ST_30;
                     else begin
-                        component <= 0;
+                        attr_clock <= 0;
                         state <= ST_21;
                     end
                     end
                     state[16]: begin
-                        state<=25'd1<<16;
- if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1; else begin
-                        tmp   <= product;
-                        state <= ST_22;
-                    end
-                    end
-                    state[17]: begin
-                        state<=25'd1<<17;
- if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1; else begin
-                        origin_sum <= tmp + product;
-                        state <= ST_23;
-                    end
-                    end
-                    state[18]: begin
-                        state<=25'd1<<18;
- begin
-                        accum[component] <= selected_origin_base + $signed(origin_sum[35:4]);
-                        if (component == 2) begin
-                            pixel_x <= xmin[9:0];
-                            state   <= ST_24;
-                        end else begin
-                            component <= component + 1'b1;
-                            state <= ST_21;
-                        end
-                    end
+                        state<=ST_21;
+                        attr_clock<=attr_clock+1'b1;
+                        case(attr_clock)
+                            2,4,6: tmp<=product;
+                            3,5,7: origin_sum<=tmp+product;
+                            default: begin end
+                        endcase
+                        case(attr_clock)
+                            4: accum[0]<=selected_origin_base+$signed(origin_sum[35:4]);
+                            6: accum[1]<=selected_origin_base+$signed(origin_sum[35:4]);
+                            8: begin
+                                accum[2]<=selected_origin_base+$signed(origin_sum[35:4]);
+                                state<=ST_24;
+                            end
+                            default: begin end
+                        endcase
                     end
                     state[19]: begin
-                        state<=25'd1<<19;
- if(BUDGET_ONLY) begin
-                        // Charge identical virtual pixel clocks without running the shader.
-                        drain<=0; state<=ST_25;
-                    end else begin
-                        accum[0] <= accum[0] + gx[0];
-                        accum[1] <= accum[1] + gx[1];
-                        accum[2] <= accum[2] + gx[2];
-                        if (pixel_x == xmax) begin
-                            drain <= 0;
-                            state <= ST_25;
-                        end else pixel_x <= pixel_x + 1'b1;
-                    end
+                        state<=ST_24;
+                        if(span_ready) state<=ST_30;
                     end
                     state[20]: begin
-                        state<=25'd1<<20;
- if (drain == 11) state <= ST_30;
- else drain <= drain + 1'b1;
+                        state<=ST_25;
+                        // All setup has finished, but the last dispatched
+                        // span and its depth writes must finish before done.
+                        if(span_ready) begin
+                            busy<=0;
+                            done<=1;
+                            state<=ST_0;
+                            if(cycles>max_cycles) max_cycles<=cycles;
+                        end
                     end
                     state[21]: begin
-                        state<=25'd1<<21;
-
-                    if (remaining_mask[63:1]==0) begin
-                        busy  <= 0;
-                        done  <= 1;
-                        state <= ST_0;
-                        if (cycles > max_cycles) max_cycles <= cycles;
-                    end else begin
-                        triangle <= triangle + 1'b1; triangle_base<=triangle_base+11'd18;
-                        remaining_mask<=remaining_mask>>1;
-                        state <= ST_2;
-                    end
+                        state<=ST_2;
                     end
                     default: begin end
                 endcase
         end
     end
     // synthesis translate_off
+    always @(posedge clk) begin
+        if (!reset && clearing && (span_active || span_cooldown!=0))
+            $fatal(1,"clearing before the previous span drained");
+    end
     always @(posedge clk)
         if (!reset && !$onehot(state))
             $fatal(1, "illegal one-hot renderer state");

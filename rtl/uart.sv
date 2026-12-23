@@ -1,5 +1,5 @@
 `timescale 1ns/1ps
-module uart #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
+module uart #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     input wire clk, reset, rx,
     output reg tx,
     output reg [7:0] rx_data,

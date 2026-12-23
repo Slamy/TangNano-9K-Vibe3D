@@ -74,6 +74,77 @@ class ProtocolTests(unittest.TestCase):
         self.assertLessEqual(low,high)
         self.assertLess(high,262144.)
 
+    def test_primitive_flags(self):
+        vertices=(Vertex(1,2,.2,0,0),Vertex(31,2,.2,1,0),Vertex(1,22,.2,0,1))
+        self.assertEqual(pack_triangles([Triangle(vertices,1,True,True)])[0][:2],b'\x01\x03')
+        self.assertEqual(pack_triangles([Triangle(vertices)])[0][:2],b'\x00\x00')
+        with self.assertRaises(ValueError):
+            pack_triangles([Triangle((vertices[0],vertices[2],vertices[1]),rectangle=True)])
+
+    def test_prepared_edges_are_exact(self):
+        rng=random.Random(3107)
+        for _ in range(1200):
+            points=[(rng.randrange(RENDER_WIDTH*16+1),rng.randrange(7681)) for _ in range(3)]
+            # Include horizontal edges and pixel-center ties deliberately.
+            if _%3==0: points[0]=(points[0][0],min(7672,points[0][1]//16*16+8))
+            if _%5==0: points[1]=(points[1][0],points[0][1])
+            if _==0: points=[(0,8),(RENDER_WIDTH*16,25),(0,7679)]
+            if _==1: points=[(RENDER_WIDTH*16,8),(0,9),(RENDER_WIDTH*8,7680)]
+            record=pack_triangles([Triangle(tuple(Vertex(x/16,y/16,.2,0,0) for x,y in points))])[0]
+            desc=struct.unpack('<24I',prepare_record(record))
+            verts=[struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)]
+            area=(verts[1][0]-verts[0][0])*(verts[2][1]-verts[0][1])-(verts[2][0]-verts[0][0])*(verts[1][1]-verts[0][1])
+            if area<16: continue
+            for edge,(a,b) in enumerate(((0,1),(1,2),(2,0))):
+                x0,y0=verts[a][:2]; x1,y1=verts[b][:2]
+                A=y0-y1; B=x1-x0
+                C=x0*y1-x1*y0-int(not(y1<y0 or (y1==y0 and x1>x0)))
+                first=(min(y0,y1)+7)//16; last=(max(y0,y1)-8)//16
+                if not A: continue
+                a_word,b_word=desc[18+edge*2:20+edge*2]
+                slope=a_word&0x07ffffff; slope-= (1<<27) if slope&(1<<26) else 0
+                origin=b_word&0x0fffffff; origin-= (1<<28) if origin&(1<<27) else 0
+                self.assertEqual((a_word>>27)|((b_word>>28)<<5),first if first<=last else 0)
+                for line in range(first,last+1):
+                    floor=(origin+slope*(line-first))>>EDGE_FRAC
+                    d=B*(line*16+8)+C+A*8
+                    exact=A*16*floor+d
+                    corrected=(floor if exact>=0 else floor+1 if exact+A*16>=0 else floor+2) if A>0 else floor+int(exact+A*16>=0)
+                    expected=-(d//(A*16)) if A>0 else d//(-A*16)
+                    self.assertEqual(corrected,expected,(verts,edge,line))
+
+    def test_prepared_bins_and_negotiation(self):
+        records=prepare_records(pack_triangles(cube(.63)))
+        bins=prepare_bins(records)
+        self.assertEqual(len(bins),480)
+        masks=struct.unpack('<240H',bins)
+        for index,record in enumerate(records):
+            lo,hi=struct.unpack_from('<HH',record)
+            first=(lo+7)//16; last=(hi+1-8)//16
+            for band in range(60):
+                included=first<=last and first//8<=band<=last//8
+                self.assertEqual(bool(masks[band*4+index//16]&(1<<(index%16))),included)
+        self.assertEqual(b''.join(p[2:] for p in bin_packets(records)),bins)
+        client=Client.__new__(Client); client._features=3
+        client.command=lambda *args: self.fail('old firmware must be rejected before upload')
+        with self.assertRaises(RuntimeError): client.present([])
+
+    def test_feature_negotiation(self):
+        for supported in (False,True):
+            client=Client.__new__(Client); client._features=None; calls=[]
+            def command(op,payload=b''):
+                calls.append(op)
+                if supported: return b'\0\x03\0'
+                raise DeviceError(1,b'\x01')
+            client.command=command
+            self.assertEqual(client.get_features(),3 if supported else 0)
+            self.assertEqual(client.get_features(),3 if supported else 0)
+            self.assertEqual(calls,[GET_FEATURES])
+            if not supported:
+                v=Vertex(1,1,.2,0,0)
+                with self.assertRaises(RuntimeError): client.present([Triangle((v,)*3,color_key=True)])
+                self.assertEqual(calls,[GET_FEATURES])
+
     def test_invalid_vertices(self):
         for vertex in (Vertex(-1,0,.2,0,0),Vertex(0,0,0,0,0),Vertex(float('nan'),0,.2,0,0)):
             with self.assertRaises(ValueError): pack_triangles([Triangle((vertex,)*3)])
@@ -86,6 +157,34 @@ class ProtocolTests(unittest.TestCase):
         polygon=clip_polygon([(-1,0),(1,0),(1,1)],lambda p:p[0])
         self.assertTrue(all(x>=0 for x,y in polygon))
         self.assertEqual(len(polygon),4)
+    def test_prepared_scene_submission(self):
+        client=Client.__new__(Client); client._features=7; client.capabilities={'baud':3000000}; calls=[]
+        def command(op,payload=b''):
+            calls.append((op,payload))
+            return b'\0'+struct.pack('<HHH',7,1200,123) if op==PRESENT else b'\0'
+        client.command=command
+        triangles=cube(.2); scene=prepare_scene(triangles,0x1234)
+        result=client.present_prepared(scene)
+        self.assertEqual(result['generation'],7)
+        self.assertEqual(calls[0],(BEGIN_SCENE,b'\x34\x12'))
+        self.assertEqual(b''.join(p for op,p in calls if op==DRAW_PREPARED),b''.join(prepare_records(pack_triangles(triangles))))
+        self.assertEqual(b''.join(p[2:] for op,p in calls if op==WRITE_BINS),prepare_bins(scene.records))
+        self.assertEqual(calls[-1][0],PRESENT)
+        self.assertEqual(client.last_profile['primitives'],len(triangles))
+
+    def test_chunked_serial_reply(self):
+        class FakeSerial:
+            port='test'
+            def __init__(self): self.buffer=bytearray()
+            @property
+            def in_waiting(self): return len(self.buffer)
+            def write(self,data):
+                op,seq,_=decode_packet(data[1:]); self.buffer.extend(encode_packet(op|0x80,seq,b'\0'))
+            def read(self,count):
+                result=bytes(self.buffer[:count]); del self.buffer[:count]; return result
+        client=Client.__new__(Client); client.serial=FakeSerial(); client.sequence=0; client.timeout=.01; client.retries=1
+        self.assertEqual(client.command(HELLO),b'\0')
+
     def test_retry_uses_identical_sequence(self):
         class FakeSerial:
             port='test'

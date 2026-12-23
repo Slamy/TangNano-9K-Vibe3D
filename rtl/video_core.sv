@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 // Portable core. Only clocks and physical TMDS serialization are board specific.
-module video_core #(parameter UART_BAUD=1000000) (
+module video_core #(parameter UART_BAUD=3000000) (
     input wire render_clk,
     pixel_clk,
     reset_render,
@@ -21,9 +21,10 @@ module video_core #(parameter UART_BAUD=1000000) (
     output wire deadline_error,
     output wire [15:0] max_cycles
 );
+    localparam RENDER_WIDTH=640;
     // Two scanlines, each split into even/odd pixels for paired clearing.
-    reg [15:0] line0_even[0:359], line0_odd[0:359];
-    reg [15:0] line1_even[0:359], line1_odd[0:359];
+    reg [15:0] line0_even[0:RENDER_WIDTH/2-1], line0_odd[0:RENDER_WIDTH/2-1];
+    reg [15:0] line1_even[0:RENDER_WIDTH/2-1], line1_odd[0:RENDER_WIDTH/2-1];
     reg frame_toggle, request_toggle, generation;
     reg [8:0] request_y;
     reg request_generation;
@@ -115,15 +116,16 @@ module video_core #(parameter UART_BAUD=1000000) (
     reg line_ok, armed;
     reg [15:0] read0_even, read0_odd, read1_even, read1_odd;
     reg bank_d, odd_d, de_d, hs_d, vs_d;
+    reg [9:0] sample_x;
     reg [9:0] x_d, y_d;
     wire bank_matches=bank_valid[y[0]] && bank_y[y[0]]==y[8:0] && bank_generation[y[0]]==generation;
     wire [15:0] pixel565=bank_d ? (odd_d ? read1_odd : read1_even) : (odd_d ? read0_odd : read0_even);
     always @(posedge pixel_clk) begin
-        if (x < 720) begin
-            read0_even <= line0_even[x[9:1]];
-            read0_odd  <= line0_odd[x[9:1]];
-            read1_even <= line1_even[x[9:1]];
-            read1_odd  <= line1_odd[x[9:1]];
+        if (x < 640) begin
+            read0_even <= line0_even[sample_x[9:1]];
+            read0_odd  <= line0_odd[sample_x[9:1]];
+            read1_even <= line1_even[sample_x[9:1]];
+            read1_odd  <= line1_odd[sample_x[9:1]];
         end
         if (reset_pixel) begin
             x <= 0;
@@ -149,6 +151,7 @@ module video_core #(parameter UART_BAUD=1000000) (
             vs_d <= 1;
             bank_d <= 0;
             odd_d <= 0;
+            sample_x<=0;
             red <= 0;
             green <= 0;
             blue <= 0;
@@ -168,7 +171,7 @@ module video_core #(parameter UART_BAUD=1000000) (
                 bank_y[ready_y[0]] <= ready_y;
                 bank_generation[ready_y[0]] <= ready_generation;
             end
-            if (x == 857) begin
+            if (x == 799) begin
                 x <= 0;
                 y <= y == 524 ? 10'd0 : y + 1'b1;
             end else x <= x + 1'b1;
@@ -190,15 +193,17 @@ module video_core #(parameter UART_BAUD=1000000) (
                 end else line_ok <= 0;
             end
             bank_d <= y[0];
-            odd_d <= x[0];
+            odd_d <= sample_x[0];
+            if(x==799) sample_x<=0;
+            else if(x<640) sample_x<=sample_x+1'b1;
             x_d <= x;
             y_d <= y;
             video_x <= x_d;
             video_y <= y_d;
-            de_d <= x < 720 && y < 480;
+            de_d <= x < 640 && y < 480;
             // Read data and sync are delayed together by two pixel registers.
-            hs_d <= !(x >= 736 && x < 798);
-            vs_d <= !((y == 488 && x >= 736) || (y >= 489 && y < 494) || (y == 494 && x < 736));
+            hs_d <= !(x >= 656 && x < 752);
+            vs_d <= !(y >= 490 && y < 492);
             de <= de_d;
             hsync <= hs_d;
             vsync <= vs_d;

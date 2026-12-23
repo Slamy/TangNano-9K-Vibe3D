@@ -17,8 +17,9 @@ module fragments (
     output wire [9:0] write_x,
     output reg [15:0] write_color
 );
+    localparam RENDER_WIDTH=640;
     // Even/odd banks allow both pixels of a pair to clear on one clock.
-    reg [17:0] depth_even[0:359], depth_odd[0:359];
+    reg [17:0] depth_even[0:RENDER_WIDTH/2-1], depth_odd[0:RENDER_WIDTH/2-1];
     reg [17:0] depth_even0, depth_odd0;
     reg odd0;
     wire [17:0] z0 = odd0 ? depth_odd0 : depth_even0;
@@ -53,29 +54,29 @@ module fragments (
         endcase
     end
     wire [17:0] normalized1 = norm1 << low_shift1;
-    reg [10:0] enables;
-    reg [9:0] xx[0:10];
-    reg [17:0] qq[0:10];
-    reg [2:0] ff[0:10];
+    reg [11:0] enables;
+    reg [9:0] xx[0:11];
+    reg [17:0] qq[0:11];
+    reg [2:0] ff[0:11];
     reg [4:0] right_shift2, right_shift3, right_shift4, right_shift5;
     reg [1:0] fine_shift6;
     reg [9:0] index2;
     reg [17:0] u0, v0, u1, v1, u2, v2, u3, v3, r3, z1, z2, z3;
     reg [35:0] pu4, pv4, pu5, pv5, pu6, pv6, pu7, pv7;
     reg [13:0] address8,address9;
-    reg pass4, pass5, pass6, pass7, pass8, pass9,pass10;
-    reg [15:0] color10;
+    reg pass4, pass5, pass6, pass7, pass8, pass9,pass10,pass11,opaque11;
+    reg [15:0] color10,color11;
     integer j;
-    assign write_valid = enables[10] && pass10;
-    assign write_x = xx[10];
-    always_comb write_color=color10;
+    assign write_valid = enables[11] && pass11 && opaque11;
+    assign write_x = xx[11];
+    always_comb write_color=color11;
     always @(posedge clk) begin
         if (clear) begin
             depth_even[clear_x[9:1]] <= 0;
             depth_odd[clear_x[9:1]]  <= 0;
         end else if (write_valid) begin
-            if (xx[10][0]) depth_odd[xx[10][9:1]] <= qq[10];
-            else depth_even[xx[10][9:1]] <= qq[10];
+            if (xx[11][0]) depth_odd[xx[11][9:1]] <= qq[11];
+            else depth_even[xx[11][9:1]] <= qq[11];
         end
         if (valid) begin
             depth_even0 <= depth_even[x[9:1]];
@@ -90,6 +91,9 @@ module fragments (
             default: begin end
         endcase
         address9<=address8;
+        color11<=color10;
+        // A discarded texel must suppress BOTH color and depth writes.
+        opaque11<=!ff[10][2] || color10!=16'd0;
         case(address9[13:12])
             0: color10<=texture0[address9[11:0]];
             1: color10<=texture1[address9[11:0]];
@@ -97,7 +101,7 @@ module fragments (
         endcase
         if (reset) enables <= 0;
         else begin
-            enables <= {enables[9:0], valid && q > 0};
+            enables <= {enables[10:0], valid && q > 0};
             xx[0] <= x;
             qq[0] <= sample_q;
             ff[0] <= face;
@@ -142,7 +146,8 @@ module fragments (
             pass8 <= pass7;
             pass9 <= pass8;
             pass10<=pass9;
-            for (j = 1; j < 11; j = j + 1) begin
+            pass11<=pass10;
+            for (j = 1; j < 12; j = j + 1) begin
                 xx[j] <= xx[j-1];
                 qq[j] <= qq[j-1];
                 ff[j] <= ff[j-1];
@@ -151,7 +156,7 @@ module fragments (
     end
     // synthesis translate_off
     always @(posedge clk)
-        if (!reset && clear && (clear_x[0] || clear_x >= 720))
+        if (!reset && clear && (clear_x[0] || clear_x >= RENDER_WIDTH))
             $fatal(1, "depth clear must address an even pixel pair");
     // synthesis translate_on
 endmodule

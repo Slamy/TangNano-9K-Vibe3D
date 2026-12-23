@@ -1,0 +1,522 @@
+diff --git a/rtl/renderer.sv b/rtl/renderer.sv
+index f7dcf41..1fd3349 100644
+--- a/rtl/renderer.sv
++++ b/rtl/renderer.sv
+@@ -10,6 +10,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
+     input wire [15:0] background,
+     output wire [10:0] descriptor_address,
+     input wire [31:0] descriptor,
++    output reg scratch_write,
++    output reg [31:0] scratch_data,
+     output wire [7:0] bin_address,
+     input wire [15:0] bin_data,
+     output reg busy,
+@@ -45,32 +47,38 @@ module renderer #(parameter BUDGET_ONLY=0) (
+         if (reset || !state[3]) fetch_valid <= 0;
+         else fetch_valid <= {fetch_valid[1:0],fetch_issuing};
+     end
+-    assign descriptor_address=triangle_base+fetch_word;
++    reg [10:0] scratch_address;
++    reg scratch_access;
++    assign descriptor_address=scratch_access ? scratch_address : triangle_base+fetch_word;
+     assign bin_address={y[8:3],2'b00}+bin_word;
+-    localparam integer STATE_COUNT = 25;
+-    localparam [STATE_COUNT-1:0] ST_0 = 25'd1 << 0;
+-    localparam [STATE_COUNT-1:0] ST_1 = 25'd1 << 1;
+-    localparam [STATE_COUNT-1:0] ST_2 = 25'd1 << 2;
+-    localparam [STATE_COUNT-1:0] ST_3 = 25'd1 << 3;
+-    localparam [STATE_COUNT-1:0] ST_4 = 25'd1 << 4;
+-    localparam [STATE_COUNT-1:0] ST_5 = 25'd1 << 5;
+-    localparam [STATE_COUNT-1:0] ST_6 = 25'd1 << 6;
+-    localparam [STATE_COUNT-1:0] ST_7 = 25'd1 << 7;
+-    localparam [STATE_COUNT-1:0] ST_10 = 25'd1 << 8;
+-    localparam [STATE_COUNT-1:0] ST_11 = 25'd1 << 9;
+-    localparam [STATE_COUNT-1:0] ST_12 = 25'd1 << 10;
+-    localparam [STATE_COUNT-1:0] ST_13 = 25'd1 << 11;
+-    localparam [STATE_COUNT-1:0] ST_14 = 25'd1 << 12;
+-    localparam [STATE_COUNT-1:0] ST_15 = 25'd1 << 13;
+-    localparam [STATE_COUNT-1:0] ST_16 = 25'd1 << 14;
+-    localparam [STATE_COUNT-1:0] ST_20 = 25'd1 << 15;
+-    localparam [STATE_COUNT-1:0] ST_21 = 25'd1 << 16;
+-    localparam [STATE_COUNT-1:0] ST_22 = 25'd1 << 17;
+-    localparam [STATE_COUNT-1:0] ST_23 = 25'd1 << 18;
+-    localparam [STATE_COUNT-1:0] ST_24 = 25'd1 << 19;
+-    localparam [STATE_COUNT-1:0] ST_25 = 25'd1 << 20;
+-    localparam [STATE_COUNT-1:0] ST_30 = 25'd1 << 21;
+-    localparam [STATE_COUNT-1:0] ST_BIN1=25'd1<<22, ST_BIN2=25'd1<<23, ST_BIN3=25'd1<<24;
++    localparam integer STATE_COUNT = 34;
++    localparam [STATE_COUNT-1:0] ST_0 = 34'd1 << 0;
++    localparam [STATE_COUNT-1:0] ST_1 = 34'd1 << 1;
++    localparam [STATE_COUNT-1:0] ST_2 = 34'd1 << 2;
++    localparam [STATE_COUNT-1:0] ST_3 = 34'd1 << 3;
++    localparam [STATE_COUNT-1:0] ST_4 = 34'd1 << 4;
++    localparam [STATE_COUNT-1:0] ST_5 = 34'd1 << 5;
++    localparam [STATE_COUNT-1:0] ST_6 = 34'd1 << 6;
++    localparam [STATE_COUNT-1:0] ST_7 = 34'd1 << 7;
++    localparam [STATE_COUNT-1:0] ST_10 = 34'd1 << 8;
++    localparam [STATE_COUNT-1:0] ST_11 = 34'd1 << 9;
++    localparam [STATE_COUNT-1:0] ST_12 = 34'd1 << 10;
++    localparam [STATE_COUNT-1:0] ST_13 = 34'd1 << 11;
++    localparam [STATE_COUNT-1:0] ST_14 = 34'd1 << 12;
++    localparam [STATE_COUNT-1:0] ST_15 = 34'd1 << 13;
++    localparam [STATE_COUNT-1:0] ST_16 = 34'd1 << 14;
++    localparam [STATE_COUNT-1:0] ST_20 = 34'd1 << 15;
++    localparam [STATE_COUNT-1:0] ST_21 = 34'd1 << 16;
++    localparam [STATE_COUNT-1:0] ST_22 = 34'd1 << 17;
++    localparam [STATE_COUNT-1:0] ST_23 = 34'd1 << 18;
++    localparam [STATE_COUNT-1:0] ST_24 = 34'd1 << 19;
++    localparam [STATE_COUNT-1:0] ST_25 = 34'd1 << 20;
++    localparam [STATE_COUNT-1:0] ST_30 = 34'd1 << 21;
++    localparam [STATE_COUNT-1:0] ST_BIN1=34'd1<<22, ST_BIN2=34'd1<<23, ST_BIN3=34'd1<<24;
++    localparam [STATE_COUNT-1:0] W_R0=34'd1<<25, W_R1=34'd1<<26,
++        W_WAIT0=34'd1<<27, W_WAIT1=34'd1<<28, W_CAPTURE=34'd1<<29,
++        W_STEP_DIV=34'd1<<30, W_STEP_WAIT=34'd1<<31,
++        W_STORE0=34'd1<<32, W_STORE1=34'd1<<33;
+     // Explicit one-hot bits keep decode out of arithmetic and write enables.
+     reg [STATE_COUNT-1:0] state;
+     reg [8:0] y;
+@@ -78,6 +86,42 @@ module renderer #(parameter BUDGET_ONLY=0) (
+     reg [1:0] edge_no, component;
+     reg [9:0] xmin, xmax;
+     reg signed [31:0] d;
++    reg [31:0] scratch_low;
++    reg signed [10:0] walker_x;
++    reg [16:0] walker_rem,walker_step_rem;
++    reg signed [13:0] walker_step_x;
++    reg slope_division;
++    reg edge_first,edge_next;
++    reg signed [15:0] edge_min_y,edge_max_y;
++    reg signed [15:0] endpoint0,endpoint1;
++    always @* begin
++        case((state[3] && fetch_valid[2] && fetch_tag3==17) ? 2'd0 : ((state[12] && edge_no!=2) ? edge_no+1'b1 : edge_no))
++          0: begin endpoint0=oy; endpoint1=vertex_y1; end
++          1: begin endpoint0=vertex_y1; endpoint1=vertex_y2; end
++          default: begin endpoint0=vertex_y2; endpoint1=oy; end
++        endcase
++        edge_min_y=endpoint0<endpoint1 ? endpoint0 : endpoint1;
++        edge_max_y=endpoint0>endpoint1 ? endpoint0 : endpoint1;
++    end
++    always @(posedge clk) begin
++        edge_first <= $signed(sub_y[15:0])-16'sd16 < $signed(edge_min_y);
++        edge_next <= $signed(sub_y[15:0])+16'sd16 < $signed(edge_max_y);
++    end
++    wire [17:0] walker_sum={1'b0,walker_rem}+{1'b0,walker_step_rem};
++    wire [17:0] walker_den={1'b0,edge_magnitude,4'b0};
++    wire [17:0] walker_difference=walker_sum-walker_den;
++    wire walker_carry=!walker_difference[17];
++    wire [17:0] walker_next_rem=walker_carry ? walker_difference : walker_sum;
++    wire [10:0] walker_next_x=walker_x+walker_step_x[10:0]+walker_carry;
++    wire signed [11:0] walker_bound=$signed({walker_x[10],walker_x})+$signed({11'd0,(edge_positive && walker_rem!=0)});
++    wire signed [17:0] slope_units=edge_positive ? -$signed({edge_b_latched,2'b0}) : $signed({edge_b_latched,2'b0});
++    wire signed [28:0] slope_num={{9{slope_units[17]}},slope_units,2'b0};
++    always @* begin
++        scratch_access=state[25] || state[26] || state[27] || state[28] || state[29] || state[32] || state[33];
++        scratch_address=11'd1152+(({5'd0,triangle}+({5'd0,triangle}<<1)+{9'd0,edge_no})<<1)+((state[26] || state[29] || state[33]) ? 11'd1 : 11'd0);
++        scratch_write=state[32] || state[33];
++        scratch_data=state[33] ? {1'b0,walker_step_rem,walker_step_x} : {4'b0,walker_rem,walker_x};
++    end
+     // A convex triangle crosses a scanline at exactly two edges. Descriptor
+     // fetch gives these pipelined comparisons time to settle before clipping.
+     reg signed [15:0] vertex_y1,vertex_y2;
+@@ -150,13 +194,14 @@ module renderer #(parameter BUDGET_ONLY=0) (
+     reg signed [63:0] div_den;
+     reg signed [28:0] edge_input;
+     always @(posedge clk) edge_input<=edge_positive ? -d[28:0] : d[28:0];
+-    wire signed [63:0] div_num={{35{edge_input[28]}},edge_input};
++    wire signed [28:0] div_input=slope_division ? slope_num : edge_input;
++    wire signed [63:0] div_num={{35{div_input[28]}},div_input};
+     wire div_done;
+     wire signed [63:0] quotient, remainder;
+     divider #(
+         .DIVISOR_WIDTH  (17),
+         .NUMERATOR_WIDTH(29),
+-        .QUOTIENT_BITS(10)
++        .QUOTIENT_BITS(13)
+     ) edge_div (
+         .clk(clk),
+         .reset(reset),
+@@ -168,6 +213,9 @@ module renderer #(parameter BUDGET_ONLY=0) (
+         .quotient(quotient),
+         .remainder(remainder)
+     );
++    wire euclidean_adjust=remainder[63] && remainder!=0;
++    wire [16:0] euclidean_remainder=euclidean_adjust ? div_den[16:0]+remainder[16:0] : remainder[16:0];
++    wire [13:0] euclidean_quotient=quotient[13:0]-euclidean_adjust;
+     reg signed [31:0] bound_quotient, rounded_bound;
+     // With clipped Q4 vertices, |A|<=7680 and |d|<2^28.
+     // Thus |A|*16 fits 17 unsigned bits and signed d fits 29 bits.
+@@ -217,7 +265,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
+             component <= 0;
+             multiply_wait <= 0;
+             fetch_issuing <= 0;
+-            fetch_word <= 0;
++            fetch_word <= 0; slope_division<=0;
++            walker_x<=0; walker_rem<=0; walker_step_x<=0; walker_step_rem<=0; scratch_low<=0;
+         end else begin
+             div_start <= 0;
+             done <= 0;
+@@ -226,7 +275,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                 state<=0;
+                 case (1'b1)  // synthesis parallel_case
+                     state[0]: begin
+-                        state<=25'd1<<0;
++                        state<=34'd1<<0;
+ 
+                     if (line_start) begin
+                         busy <= 1;
+@@ -237,15 +286,15 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[22]: begin
+-                        state<=25'd1<<22;
++                        state<=34'd1<<22;
+  state<=ST_BIN2;
+                     end
+                     state[23]: begin
+-                        state<=25'd1<<23;
++                        state<=34'd1<<23;
+  state<=ST_BIN3;
+                     end
+                     state[24]: begin
+-                        state<=25'd1<<24;
++                        state<=34'd1<<24;
+  begin
+                         remaining_mask[bin_word*16+:16]<=bin_data;
+                         if(bin_word==3) state<=ST_1;
+@@ -253,7 +302,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[1]: begin
+-                        state<=25'd1<<1;
++                        state<=34'd1<<1;
+ 
+                     if (BUDGET_ONLY || clear_x == 318) begin
+                         triangle <= 0; triangle_base<=0;
+@@ -261,7 +310,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end else clear_x <= clear_x + 2'd2;
+                     end
+                     state[2]: begin
+-                        state<=25'd1<<2;
++                        state<=34'd1<<2;
+ 
+                     if (!remaining_mask[0]) state <= ST_30;
+                     else begin
+@@ -271,7 +320,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[3]: begin
+-                        state<=25'd1<<3;
++                        state<=34'd1<<3;
+  begin
+                         // Issue one word every clock, carrying its index alongside
+                         // the RAM/output-register pipeline. Consume one word/clock.
+@@ -327,84 +376,87 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[8]: begin
+-                        state<=25'd1<<8;
++                        state<=34'd1<<8;
+  if(!crossing_edge[edge_no]) state<=ST_14;
++ else if(!edge_first) state<=W_R0;
+  else if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1; else begin
+                         edge_partial <= product[31:0] + selected_c;
+                         state <= ST_7;
+                     end
+                     end
+                     state[7]: begin
+-                        state<=25'd1<<7;
++                        state<=34'd1<<7;
+  begin
+                         d <= edge_partial + ($signed(selected_a) * 32'sd8);
+                         state <= ST_11;
+                     end
+                     end
+                     state[9]: begin
+-                        state<=25'd1<<9;
++                        state<=34'd1<<9;
+  begin
+                         if (selected_a == 0) begin
+                             if (d < 0) state <= ST_30;
+                             else state <= ST_14;
+                         end else begin
+                             div_den<={47'd0,edge_magnitude,4'd0};
+-                            div_start <= 1;
++                            slope_division<=0; div_start <= 1;
+                             state <= ST_12;
+                         end
+                     end
+                     end
+                     state[10]: begin
+-                        state<=25'd1<<10;
+-
+-                    if (div_done) begin
+-                        bound_quotient <= quotient[31:0];
+-                        bound_adjustment<=edge_positive ?
+-                            ((!div_num[63] && remainder!=0) ? 32'sd1 : 32'sd0) :
+-                            ((div_num[63] && remainder!=0) ? -32'sd1 : 32'sd0);
+-                        state <= ST_13;
++                        state<=34'd1<<10;
++                        if(div_done) begin
++                            // Convert truncation toward zero to Euclidean floor.
++                            walker_x<=euclidean_quotient[10:0];
++                            walker_rem<=euclidean_remainder;
++                            state<=W_STEP_DIV;
++                        end
+                     end
++                    state[30]: begin
++                        state<=34'd1<<30;
++                        slope_division<=1; div_start<=1; state<=W_STEP_WAIT;
+                     end
+-                    state[11]: begin
+-                        state<=25'd1<<11;
+- begin
+-                        rounded_bound<=bound_quotient+bound_adjustment;
+-                        state <= ST_15;
++                    state[31]: begin
++                        state<=34'd1<<31;
++                        if(div_done) begin
++                            walker_step_x<=euclidean_quotient;
++                            walker_step_rem<=euclidean_remainder;
++                            slope_division<=0; state<=W_CAPTURE;
++                        end
+                     end
++                    state[25]: begin state<=W_R1; end
++                    state[26]: begin state<=W_WAIT0; end
++                    state[27]: begin state<=W_WAIT1; end
++                    state[28]: begin scratch_low<=fetched_data; state<=W_CAPTURE; end
++                    state[29]: begin
++                        // Initial division arrives here with edge_first set;
++                        // otherwise capture the second RAM word before stepping.
++                        if(!edge_first) begin
++                            walker_x<=scratch_low[10:0]; walker_rem<=scratch_low[27:11];
++                            walker_step_x<=fetched_data[13:0]; walker_step_rem<=fetched_data[30:14];
++                            state<=ST_13;
++                        end else state<=ST_13;
+                     end
+-                    state[13]: begin
+-                        state<=25'd1<<13;
+- begin
+-                        bound_low <= rounded_bound < 0;
+-                        bound_high <= rounded_bound > 319;
+-                        bound_updates <= edge_positive ? rounded_bound > $signed(
+-                            {22'b0, xmin}
+-                        ) : rounded_bound < $signed(
+-                            {22'b0, xmax}
+-                        );
+-                        state <= ST_16;
+-                    end
+-                    end
+-                    state[14]: begin
+-                        state<=25'd1<<14;
+- begin
+-                        if (edge_positive) begin
+-                            if (bound_high) state <= ST_30;
+-                            else begin
+-                                if (bound_updates) xmin <= rounded_bound;
+-                                state <= ST_14;
+-                            end
++                    state[11]: begin
++                        // Apply the bound, then advance the walker even when the
++                        // span is empty, so following scanlines stay coherent.
++                        if(edge_positive) begin
++                            if(walker_bound>320) xmin<=320;
++                            else if(walker_bound>0 && walker_bound>$signed({2'b0,xmin})) xmin<=walker_bound;
+                         end else begin
+-                            if (bound_low) state <= ST_30;
+-                            else begin
+-                                if (bound_updates) xmax <= rounded_bound;
+-                                state <= ST_14;
+-                            end
++                            if(walker_bound<0) begin xmin<=320; xmax<=0; end
++                            else if(walker_bound<319 && walker_bound<$signed({2'b0,xmax})) xmax<=walker_bound;
+                         end
++                        if(edge_next) begin
++                            walker_x<=walker_next_x[10:0]; walker_rem<=walker_next_rem[16:0];
++                            state<=W_STORE0;
++                        end else state<=ST_14;
+                     end
+-                    end
++                    state[32]: begin state<=W_STORE1; end
++                    state[33]: begin state<=ST_14; end
+                     state[12]: begin
+-                        state<=25'd1<<12;
++                        state<=34'd1<<12;
+ 
+                     if (edge_no == 2) state <= ST_20;
+                     else begin
+@@ -413,7 +465,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[15]: begin
+-                        state<=25'd1<<15;
++                        state<=34'd1<<15;
+ 
+                     if (xmin > xmax) state <= ST_30;
+                     else begin
+@@ -422,21 +474,21 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[16]: begin
+-                        state<=25'd1<<16;
++                        state<=34'd1<<16;
+  if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1; else begin
+                         tmp   <= product;
+                         state <= ST_22;
+                     end
+                     end
+                     state[17]: begin
+-                        state<=25'd1<<17;
++                        state<=34'd1<<17;
+  if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1; else begin
+                         origin_sum <= tmp + product;
+                         state <= ST_23;
+                     end
+                     end
+                     state[18]: begin
+-                        state<=25'd1<<18;
++                        state<=34'd1<<18;
+  begin
+                         accum[component] <= selected_origin_base + $signed(origin_sum[35:4]);
+                         if (component == 2) begin
+@@ -449,7 +501,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[19]: begin
+-                        state<=25'd1<<19;
++                        state<=34'd1<<19;
+  if(BUDGET_ONLY) begin
+                         // Charge identical virtual pixel clocks without running the shader.
+                         drain<=0; state<=ST_25;
+@@ -467,12 +519,12 @@ module renderer #(parameter BUDGET_ONLY=0) (
+                     end
+                     end
+                     state[20]: begin
+-                        state<=25'd1<<20;
++                        state<=34'd1<<20;
+  if (drain == 11) state <= ST_30;
+  else drain <= drain + 1'b1;
+                     end
+                     state[21]: begin
+-                        state<=25'd1<<21;
++                        state<=34'd1<<21;
+ 
+                     if (remaining_mask[63:1]==0) begin
+                         busy  <= 0;
+@@ -490,6 +542,17 @@ module renderer #(parameter BUDGET_ONLY=0) (
+         end
+     end
+     // synthesis translate_off
++    reg signed [63:0] debug_d, debug_n, debug_q, debug_r, debug_bound;
++    always @(posedge clk) if(!reset && state[11]) begin
++        debug_d=$signed(by[edge_no])*$signed(sub_y)+$signed(ec[edge_no])+$signed(ax[edge_no])*64'sd8;
++        debug_n=edge_positive ? -debug_d : debug_d;
++        debug_q=debug_n/$signed({1'b0,edge_magnitude,4'b0});
++        debug_r=debug_n%$signed({1'b0,edge_magnitude,4'b0});
++        debug_bound=debug_q+(edge_positive && debug_n>=0 && debug_r!=0 ? 1 : 0)-(!edge_positive && debug_n<0 && debug_r!=0 ? 1 : 0);
++        if(walker_bound!==debug_bound) $display("d=%d expected_d=%d den=%d a=%d b=%d c=%d",d,debug_d,edge_magnitude,selected_a,edge_b_latched,selected_c);
++        if(walker_bound!==debug_bound) $fatal(1,"walker mismatch budget=%d y=%d tri=%d edge=%d first=%d actual=%d expected=%d q=%d rem=%d step=%d sr=%d", BUDGET_ONLY,y,triangle,edge_no,edge_first,walker_bound,debug_bound,walker_x,walker_rem,walker_step_x,walker_step_rem);
++        if(walker_bound!==debug_bound) $display("d=%d expected_d=%d den=%d a=%d b=%d c=%d",d,debug_d,edge_magnitude,selected_a,edge_b_latched,selected_c);
++    end
+     always @(posedge clk)
+         if (!reset && !$onehot(state))
+             $fatal(1, "illegal one-hot renderer state");
+diff --git a/rtl/scene.sv b/rtl/scene.sv
+index 4c48bd7..0135e63 100644
+--- a/rtl/scene.sv
++++ b/rtl/scene.sv
+@@ -5,6 +5,8 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
+     output wire uart_tx,
+     input wire [10:0] descriptor_address,
+     output wire [31:0] descriptor_data,
++    input wire descriptor_scratch_write,
++    input wire [31:0] descriptor_scratch_data,
+     input wire [7:0] bin_address,
+     output wire [15:0] bin_data,
+     output reg [15:0] background,
+@@ -26,6 +28,12 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
+     reg [31:0] data1;
+     reg [15:0] primary_bin_data, back_bin_data;
+     wire [10:0] check_address;
++    wire check_scratch_write;
++    wire [31:0] check_scratch_data;
++    wire scratch0_write=active_bank ? check_scratch_write : descriptor_scratch_write;
++    wire scratch1_write=active_bank ? descriptor_scratch_write : check_scratch_write;
++    wire [31:0] scratch0_data=active_bank ? check_scratch_data : descriptor_scratch_data;
++    wire [31:0] scratch1_data=active_bank ? descriptor_scratch_data : check_scratch_data;
+     wire [7:0] check_bin_address;
+     wire [31:0] check_data=active_bank ? data0 : data1;
+     assign descriptor_data=active_bank ? data1 : data0;
+@@ -43,18 +51,24 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
+     wire [10:0] address0=active_bank ? check_address : descriptor_address;
+     wire [10:0] address1=active_bank ? descriptor_address : check_address;
+     always @(posedge clk) begin
+-        if(setup_write && !back_bank) case(setup_address[10:9])
+-            0:d00[setup_address[8:0]]<=setup_data;
+-            1:d01[setup_address[8:0]]<=setup_data;
+-            2:d02[setup_address[8:0]]<=setup_data;
+-            default: begin end
+-        endcase
+-        if(setup_write && back_bank) case(setup_address[10:9])
+-            0:d10[setup_address[8:0]]<=setup_data;
+-            1:d11[setup_address[8:0]]<=setup_data;
+-            2:d12[setup_address[8:0]]<=setup_data;
+-            default: begin end
+-        endcase
++        // A single write port per physical RAM. Setup and the inactive
++        // validator are mutually exclusive; render state uses the other bank.
++        if((setup_write && !back_bank) || scratch0_write) begin
++            case(scratch0_write ? address0[10:9] : setup_address[10:9])
++                0:d00[scratch0_write ? address0[8:0] : setup_address[8:0]]<=scratch0_write ? scratch0_data : setup_data;
++                1:d01[scratch0_write ? address0[8:0] : setup_address[8:0]]<=scratch0_write ? scratch0_data : setup_data;
++                2:d02[scratch0_write ? address0[8:0] : setup_address[8:0]]<=scratch0_write ? scratch0_data : setup_data;
++                default: begin end
++            endcase
++        end
++        if((setup_write && back_bank) || scratch1_write) begin
++            case(scratch1_write ? address1[10:9] : setup_address[10:9])
++                0:d10[scratch1_write ? address1[8:0] : setup_address[8:0]]<=scratch1_write ? scratch1_data : setup_data;
++                1:d11[scratch1_write ? address1[8:0] : setup_address[8:0]]<=scratch1_write ? scratch1_data : setup_data;
++                2:d12[scratch1_write ? address1[8:0] : setup_address[8:0]]<=scratch1_write ? scratch1_data : setup_data;
++                default: begin end
++            endcase
++        end
+         r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]];
+         r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]];
+         select0<=address0[10:9]; select1<=address1[10:9];
+@@ -102,6 +116,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
+         .clk(clk),.reset(reset),.line_start(check_start),.line_y(check_y),
+         .texture_write(1'b0),.texture_address(14'd0),.texture_data(16'd0),.background(16'd0),
+         .descriptor_address(check_address),.descriptor(check_data),
++        .scratch_write(check_scratch_write),.scratch_data(check_scratch_data),
+         .bin_address(check_bin_address),.bin_data(back_bin_data),
+         .busy(check_busy),.done(check_done),.write_valid(),.write_x(),.write_color(),.write_pair(),
+         .cycles(check_cycles),.max_cycles());
+diff --git a/rtl/video_core.sv b/rtl/video_core.sv
+index 68de2f1..7081cc5 100644
+--- a/rtl/video_core.sv
++++ b/rtl/video_core.sv
+@@ -43,6 +43,8 @@ module video_core #(parameter UART_BAUD=3000000) (
+     assign deadline_error = error_pixel || error_sync[1];
+     wire [10:0] descriptor_address;
+     wire [31:0] descriptor_data;
++    wire descriptor_scratch_write;
++    wire [31:0] descriptor_scratch_data;
+     wire [7:0] bin_address;
+     wire [15:0] bin_data, background;
+     wire texture_write;
+@@ -52,12 +54,14 @@ module video_core #(parameter UART_BAUD=3000000) (
+     scene #(.BAUD(UART_BAUD)) commands (
+         .clk(render_clk),.reset(reset_render),.frame_start(frame_sync[1]!=frame_seen),
+         .uart_rx(uart_rx),.uart_tx(uart_tx),.descriptor_address(descriptor_address),
+-        .descriptor_data(descriptor_data),.bin_address(bin_address),.bin_data(bin_data),
++        .descriptor_data(descriptor_data),.descriptor_scratch_write(descriptor_scratch_write),
++        .descriptor_scratch_data(descriptor_scratch_data),.bin_address(bin_address),.bin_data(bin_data),
+         .background(background),.texture_write(texture_write),.texture_address(texture_address),
+         .texture_data(texture_data),.measured_max(max_cycles),.deadline_error(error_render || pixel_fault_sync[1]));
+     renderer draw (
+         .clk(render_clk),.reset(reset_render),.line_start(line_start),.line_y(job_y),
+         .background(background),.descriptor_address(descriptor_address),.descriptor(descriptor_data),
++        .scratch_write(descriptor_scratch_write),.scratch_data(descriptor_scratch_data),
+         .bin_address(bin_address),.bin_data(bin_data),.texture_write(texture_write),
+         .texture_address(texture_address),.texture_data(texture_data),
+         .busy(render_busy),.done(render_done),.write_valid(write_valid),.write_x(write_x),

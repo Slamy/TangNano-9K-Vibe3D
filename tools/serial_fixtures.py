@@ -7,25 +7,28 @@ import numpy as np
 from vibe3d import *
 from serial_demo import cube
 
-SX,SY=np.meshgrid(np.arange(720,dtype=np.int64)*16+8,np.arange(480,dtype=np.int64)*16+8)
-RECIP=np.array([int(s,16) for s in Path('assets/reciprocal.hex').read_text().split()],dtype=np.int64)
-TEXTURES=np.array([int(s,16) for s in Path('assets/textures.hex').read_text().split()],dtype=np.int64).reshape(3,4096)
+SX,SY=np.meshgrid(np.arange(RENDER_WIDTH,dtype=np.int64)*16+8,np.arange(480,dtype=np.int64)*16+8)
+ROOT=Path(__file__).resolve().parents[1]
+RECIP=np.array([int(s,16) for s in (ROOT/'assets/reciprocal.hex').read_text().split()],dtype=np.int64)
+TEXTURES=np.array([int(s,16) for s in (ROOT/'assets/textures.hex').read_text().split()],dtype=np.int64).reshape(3,4096)
 
 def div(n,d): return (abs(n)//abs(d))*(-1 if (n<0)!=(d<0) else 1)
 
 def raster(records,background=0):
-    image=np.full((480,720),background,np.uint16)
-    depth=np.zeros((480,720),np.int64)
+    image=np.full((480,RENDER_WIDTH),background,np.uint16)
+    depth=np.zeros((480,RENDER_WIDTH),np.int64)
     for record in records:
         texture=record[0]
         points=np.array([struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)],dtype=np.int64)
         x,y,q,u,v=points.T
         area=int((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]))
         if area<16: continue
-        mask=np.ones((480,720),bool)
+        mask=np.ones((480,RENDER_WIDTH),bool)
         for a,b in ((0,1),(1,2),(2,0)):
             inclusive=y[b]<y[a] or (y[b]==y[a] and x[b]>x[a])
             mask &= (y[a]-y[b])*SX+(x[b]-x[a])*SY+x[a]*y[b]-x[b]*y[a] >= (0 if inclusive else 1)
+        if record[1]&2:
+            mask=(SX>=x[0]) & (SX<x[1]) & (SY>=y[0]) & (SY<y[2])
         attributes=[]
         for values in (q,u,v):
             nx=int((values[1]-values[0])*(y[2]-y[0])-(values[2]-values[0])*(y[1]-y[0]))
@@ -46,7 +49,9 @@ def raster(records,background=0):
         tx=np.clip((uu*reciprocal)>>(28-shift),0,63)
         ty=np.clip((vv*reciprocal)>>(28-shift),0,63)
         win=mask & (qq>depth)
-        image[win]=TEXTURES[texture,(ty*64+tx)[win]]
+        colors=TEXTURES[texture,ty*64+tx]
+        if record[1]&1: win &= colors!=0
+        image[win]=colors[win]
         depth[win]=qq[win]
     return image
 
@@ -55,11 +60,34 @@ def raster(records,background=0):
 OVERFLOW_RECORD=bytes.fromhex('0000e01a1d15b51001000000000000000000c31af50a35af000035af000035af0000dc1a991357b300000000000057b30000')
 PRECISION_POSES=(.0915914999084085,.27427399972572597,.2744408330588925,.6101094993898905)
 
+def draw_payloads(payload, status=0):
+    """Keep reference vertices independent of the prepared wire descriptors."""
+    records=[]
+    for i in range(0,len(payload),50):
+        try: records.append(prepare_record(payload[i:i+50]))
+        except ValueError:
+            if status not in (2,5): raise
+            # Malformed prepared descriptors are rejected by the upload path.
+            record=bytearray(96)
+            struct.pack_into('<I',record,0,1)
+            records.append(bytes(record))  # q=0 violates the descriptor contract.
+            status=5
+    return [(b''.join(records[i:i+2]),status) for i in range(0,len(records),2)]
+
+
 def precision_fixtures():
     sequence=4000
-    commands=[]
+    commands=[]; staged=[]
     def command(op,payload=b'',status=0,capture='-'):
         nonlocal sequence
+        if op==BEGIN_SCENE: staged.clear()
+        if op==DRAW_PREPARED and status==0:
+            staged.extend(payload[i:i+96] for i in range(0,len(payload),96))
+        if op==PRESENT and status in (0,6):
+            for bins in bin_packets(staged): command(WRITE_BINS,bins)
+        if op==DRAW_TRIANGLES:
+            for chunk,expected in draw_payloads(payload,status): command(DRAW_PREPARED,chunk,expected,capture)
+            return
         commands.append(f'{status} {encode_packet(op,sequence,payload).hex()} {capture}')
         sequence+=1
     command(BEGIN_SCENE,b'\0\0')
@@ -78,13 +106,25 @@ def precision_fixtures():
 
 def main():
     precision_fixtures()
-    sequence=0; commands=[]
+    sequence=0; commands=[]; staged=[]
     def command(op,payload=b'',status=0,capture='-',count=-1):
         nonlocal sequence
+        if op==BEGIN_SCENE: staged.clear()
+        if op==DRAW_PREPARED and status==0:
+            staged.extend(payload[i:i+96] for i in range(0,len(payload),96))
+        if op==PRESENT and status in (0,6):
+            for bins in bin_packets(staged): command(WRITE_BINS,bins)
+        if op==DRAW_TRIANGLES:
+            packet=None
+            for chunk,expected in draw_payloads(payload,status):
+                packet=command(DRAW_PREPARED,chunk,expected,capture,count)
+            return packet
         packet=encode_packet(op,sequence,payload); sequence=(sequence+1)&65535
         commands.append(f'{status} {packet.hex()} {capture} {count}')
         return packet
-    def scene(triangles,bg=0,name=None,status=0):
+    def scene(triangles,bg=0,name=None,status=0,native=False):
+        # Fixture coordinates are authored against the former 320-wide view.
+        triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle) for t in triangles]
         records=pack_triangles(triangles)
         command(BEGIN_SCENE,struct.pack('<H',bg))
         for i in range(0,len(records),5):
@@ -98,7 +138,7 @@ def main():
             raster(records,bg).astype('<u2').tofile(capture)
         packet=command(PRESENT,status=status,capture=capture)
         if name=='cube0': commands.append(f'0 {packet.hex()} -')
-    command(HELLO); command(GET_STATUS)
+    command(HELLO); command(GET_STATUS); command(GET_FEATURES); command(GET_FEATURES,b"x",status=2)
     # Corrupted, truncated, malformed COBS, unsupported protocol and UART recovery.
     raw=bytearray(encode_packet(HELLO,sequence)); raw[2]^=0x40
     commands.append(f'-1 {raw.hex()} -')
@@ -116,21 +156,32 @@ def main():
             if offset==0: commands.append(f'0 {packet.hex()} -')
     command(WRITE_TEXTURE,struct.pack('<BHBH',3,0,1,123),status=2)
     command(WRITE_TEXTURE,struct.pack('<BHBH',0,4096,1,123),status=2)
+    # New upload contract: sizes, bounds, and bin masks are checked before
+    # any malformed staged scene can replace the active scene.
+    command(WRITE_BINS,b'\0\1\0\0',status=3)
+    for payload in (b'',bytes(95),bytes(97)):
+        command(BEGIN_SCENE,b'\0\0')
+        command(DRAW_PREPARED,payload,status=2)
+        command(PRESENT,status=3)
+    for payload,expected in ((bytes((239,2,0,0,0,0)),2), (bytes((0,1,1,0)),5)):
+        command(BEGIN_SCENE,b'\0\0')
+        command(WRITE_BINS,payload,status=expected)
+        command(PRESENT,status=3)
     scene([],0x1234,'empty')
     for n,t in enumerate((0,.63,1.81)):
-        scene(cube(t),0,f'cube{n}')
+        scene(cube(t),0,f'cube{n}',native=True)
     command(BEGIN_SCENE,b'\0\0')
     command(DRAW_TRIANGLES,OVERFLOW_RECORD,status=5)
     command(PRESENT,status=3)
     for n,t in enumerate(PRECISION_POSES):
-        scene(cube(t),0,f'precision_full{n}')
+        scene(cube(t),0,f'precision_full{n}',native=True)
     # Two equal-depth overlapping triangles preserve submission order; farther loses.
     tri=lambda x,y,q,tex: Triangle((Vertex(x,y,q,0,0),Vertex(x+80,y,q*.8,1,0),Vertex(x,y+60,q*.9,0,1)),tex)
     scene([tri(80,100,.2,0),tri(80,100,.2,1),tri(80,100,.1,2),tri(115,120,.4,2)],0x0841,'overlap')
     # 64 primitives spread across the screen, using all three descriptor RAM banks.
     small=[]
     for i in range(64):
-        x,y=20+(i%8)*87,4+i*7
+        x,y=4+(i%8)*39,4+i*7
         small.append(Triangle((Vertex(x,y,.2,0,0),Vertex(x+28,y,.198,1,0),Vertex(x,y+5,.199,0,1)),i%3))
     scene(small,0x0421,'64')
     # Rejection leaves the currently displayed scene intact.
@@ -140,7 +191,7 @@ def main():
     command(DRAW_TRIANGLES,records[0],status=4)
     command(PRESENT,status=3)
     command(ABORT_SCENE)
-    scene([tri(100,100,.2,0)]*20,status=6)
+    scene([tri(100,100,.2,0)]*32,status=6)
     command(GET_STATUS,capture='build/serial_64.rgb565')
     # Invalid attributes poison the staged scene, preventing partial presentation.
     command(BEGIN_SCENE,b'\0\0')
@@ -154,7 +205,7 @@ def main():
         rng=random.Random(831+n)
         triangles=[]
         for i in range(3):
-            x,y=rng.uniform(0,600),rng.uniform(0,390)
+            x,y=rng.uniform(0,200),rng.uniform(0,390)
             points=(Vertex(x,y,.2+rng.random()*.01,0,0),
                     Vertex(x+rng.uniform(15,100),y+2,.2+rng.random()*.01,1,0),
                     Vertex(x+3,y+rng.uniform(15,80),.2+rng.random()*.01,0,1))
@@ -163,18 +214,43 @@ def main():
     scene([Triangle((Vertex(100,50,1,0,0),Vertex(240,55,4/262143,1,0),Vertex(105,190,.5,0,1)),2)],0,'depthrange')
     # Viewport clipping bounds and a zero-area primitive.
     scene([Triangle((Vertex(0,0,.2,0,0),Vertex(55,0,.2,1,0),Vertex(0,45,.2,0,1)),0),
-           Triangle((Vertex(665,435,.2,0,0),Vertex(720,435,.2,1,0),Vertex(720,480,.2,1,1)),2),
+           Triangle((Vertex(265,435,.2,0,0),Vertex(320,435,.2,1,0),Vertex(320,480,.2,1,1)),2),
            Triangle((Vertex(10,10,.2,0,0),)*3,1)],0,'boundaries')
+    # RGB565 zero is transparent only for keyed primitives. Submit keyed
+    # foreground before the farther geometry to detect accidental depth writes.
+    for slot,value in ((0,0),(1,0xf800),(2,0x07e0)):
+        command(WRITE_TEXTURE,struct.pack('<BHBH',slot,0,1,value)); TEXTURES[slot,0]=value
+    def rect(x,y,q,slot=0,key=False):
+        return Triangle((Vertex(x,y,q,0,0),Vertex(x+43.5,y,q,0,0),Vertex(x,y+47.25,q,0,0)),slot,key,True)
+    scene([rect(100.5,110.5,.4,key=True),rect(100.5,110.5,.2,1),
+           rect(170,110,.4),rect(170,110,.2,1),
+           rect(240,110,.4,2,True),rect(240,110,.2,1)],0x1234,'keyed_rectangles')
+    # Full UV plane and boundary rounding for both rectangle orientations.
+    scene([Triangle((Vertex(12.5,12.5,.2,0,0),Vertex(90.5,12.5,.2,1,0),Vertex(12.5,88.5,.2,0,1)),2,True,True),
+           Triangle((Vertex(265.25,435.5,.2,1,1),Vertex(320,435.5,.2,0,1),Vertex(265.25,480,.2,1,0)),1,False,True)],0,'sprite_uv')
+    for flags,expected in ((4,2),(2,5)):
+        command(BEGIN_SCENE,b'\0\0')
+        record=bytearray(pack_triangles([tri(10,10,.2,0)])[0]); record[1]=flags
+        command(DRAW_TRIANGLES,record,status=expected); command(PRESENT,status=3)
+    # Half-open edge crossings at a middle vertex and flat top/bottom edges.
+    # Exercise exact pixel-center Y values and both screen windings.
+    for i,points in enumerate((((100.5,50.5),(200.5,100.5),(105.5,150.5)),
+                               ((250.5,50.5),(300.5,100.5),(200.5,150.5)),
+                               ((225.5,50.5),(300.5,50.5),(260.5,140.5)),
+                               ((280.5,50.5),(315.5,140.5),(250.5,140.5)))):
+        scene([Triangle(tuple(Vertex(x,y,.2,u,v) for (x,y),(u,v) in zip(points,((0,0),(1,0),(0,1)))),2)],0x1234,f'edge_vertex{i}')
     scene([],0,'clear')
     # Short phase sweep keeps default textures and exercises commit and CDC.
     quick=[]
     qs=1000
-    for op,payload in [(HELLO,b''),(BEGIN_SCENE,b'\0\0'),(DRAW_TRIANGLES,b''.join(pack_triangles(cube(.63)))),(PRESENT,b'')]:
-        # The visible cube has at most six triangles; split into legal batches.
-        chunks=[payload[i:i+250] for i in range(0,len(payload),250)] if op==DRAW_TRIANGLES else [payload]
-        for chunk in chunks:
-            quick.append(f'0 {encode_packet(op,qs,chunk).hex()} '+('build/serial_cube1.rgb565' if op==PRESENT else '-'))
-            qs+=1
+    prepared=prepare_records(pack_triangles([Triangle(tuple(Vertex(v.x*.8,v.y,v.inv_z,v.u,v.v) for v in t.vertices),t.texture,t.color_key,t.rectangle) for t in cube(.63)]))
+    packets=[(HELLO,b''),(BEGIN_SCENE,b'\0\0')]
+    packets += [(DRAW_PREPARED,b''.join(prepared[i:i+2])) for i in range(0,len(prepared),2)]
+    packets += [(WRITE_BINS,bins) for bins in bin_packets(prepared)]
+    packets += [(PRESENT,b'')]
+    for op,payload in packets:
+        quick.append(f'0 {encode_packet(op,qs,payload).hex()} '+('build/serial_cube1.rgb565' if op==PRESENT else '-'))
+        qs+=1
     Path('build/serial-quick.commands').write_text('\n'.join(quick)+'\n')
     Path('build/serial.commands').write_text('\n'.join(commands)+'\n')
     print(f'PASS generated {len(commands)} serial fixtures and independent reference images')

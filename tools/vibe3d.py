@@ -7,9 +7,16 @@ import math
 import struct
 import time
 
+RENDER_WIDTH = 640
+EDGE_FRAC = 16
 VERSION = 1
-BAUD = 1_000_000
-HELLO, GET_STATUS = 0x01, 0x02
+BAUD = 3_000_000
+HELLO, GET_STATUS, GET_FEATURES = 0x01, 0x02, 0x03
+FEATURE_COLOR_KEY = 1
+FEATURE_RECTANGLE = 2
+FEATURE_PREPARED = 4
+DRAW_PREPARED = 0x14
+WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
 STATUS_NAMES = {1: 'unknown command', 2: 'invalid payload', 3: 'no usable staged scene',
                 4: 'triangle capacity exceeded', 5: 'invalid vertex or arithmetic overflow',
@@ -94,6 +101,8 @@ class Vertex:
 class Triangle:
     vertices: tuple[Vertex, Vertex, Vertex]
     texture: int = 0
+    color_key: bool = False
+    rectangle: bool = False
 
 
 def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
@@ -115,11 +124,15 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
         for triangle in triangles:
             if triangle.texture not in range(3):
                 raise ValueError('texture must be 0, 1 or 2')
+            if triangle.rectangle:
+                a,b,c=triangle.vertices
+                if not (a.x==c.x and a.y==b.y and b.x>a.x and c.y>a.y and a.inv_z==b.inv_z==c.inv_z):
+                    raise ValueError('rectangle needs top-left, top-right, bottom-left at constant depth')
             points = []
             for v in triangle.vertices:
                 x, y = round(v.x*16), round(v.y*16)
                 q = round(v.inv_z*scale)
-                if not (0 <= x <= 11520 and 0 <= y <= 7680):
+                if not (0 <= x <= RENDER_WIDTH*16 and 0 <= y <= 7680):
                     raise ValueError('clip vertices to the viewport before submission')
                 if not 4 <= q <= 262143:
                     raise ValueError('scene depth/gradient range exceeds supported fixed-point precision')
@@ -139,13 +152,116 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                         gradient=((abs(numerator)<<16)//area)*(-1 if numerator<0 else 1)
                         peak_gradient=max(peak_gradient,abs(gradient))
                         overflow |= not -(1<<31)<=gradient<(1<<31)
-            records.append(struct.pack('<BB', triangle.texture, 0) + b''.join(struct.pack('<hhIII',*p) for p in points))
+            records.append(struct.pack('<BB', triangle.texture, int(bool(triangle.color_key)) | (int(bool(triangle.rectangle))<<1)) + b''.join(struct.pack('<hhIII',*p) for p in points))
         if not overflow:
             return records
         # Keep a margin for the rounding changes caused by requantization.
         # Repack the ENTIRE scene so depth values remain comparable.
         scale*=min(.9,.98*((1<<31)-1)/peak_gradient)
     raise ValueError('scene gradients cannot be represented at supported fixed-point precision')
+
+
+def prepare_record(record: bytes) -> bytes:
+    """Convert a quantized triangle to 24 little-endian rasterizer words.
+
+    All divisions happen here. Edge estimates use mode-specific fixed-point floor coefficients;
+    their error over 480 lines is < 481/2**EDGE_FRAC pixels. RTL corrects the
+    estimate using the exact biased edge equation, preserving top-left rules.
+    """
+    if len(record)!=50 or record[0]>2 or record[1]&~3:
+        raise ValueError('invalid triangle record')
+    p=[struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)]
+    for x,y,q,u,v in p:
+        if not (0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 and 4<=q<=262143 and 0<=u<=q and 0<=v<=q):
+            raise ValueError('invalid quantized vertex')
+    x,y=zip(*(v[:2] for v in p))
+    dx1,dx2=x[1]-x[0],x[2]-x[0]
+    dy1,dy2=y[1]-y[0],y[2]-y[0]
+    area=dx1*dy2-dx2*dy1
+    rectangle=bool(record[1]&2)
+    if rectangle and not (x[0]==x[2] and y[0]==y[1] and x[1]>x[0] and y[2]>y[0] and p[0][2]==p[1][2]==p[2][2]):
+        raise ValueError('invalid rectangle')
+    words=[0]*24
+    words[0]=(min(y)&65535)|(((max(y)-1)&65535)<<16)
+    words[1]=(x[0]&65535)|((y[0]&65535)<<16)
+    words[2:5]=p[0][2:5]
+    left=(x[0]+7)//16; right=(x[1]-9)//16
+    empty=area<16 or (rectangle and left>right)
+    words[17]=record[0]|((record[1]&1)<<2)|(int(rectangle)<<3)
+    if rectangle and not empty: words[17]|=(left<<4)|(right<<14)
+    if empty:
+        words[0]=1  # Empty Y interval [1,0]; still consumes a descriptor slot.
+    for edge,(a,b) in enumerate(((0,1),(1,2),(2,0))):
+        A=y[a]-y[b]; B=x[b]-x[a]
+        inclusive=y[b]<y[a] or (y[b]==y[a] and x[b]>x[a])
+        C=x[a]*y[b]-x[b]*y[a]-(not inclusive)
+        words[5+2*edge]=(A&65535)|((B&65535)<<16)
+        words[6+2*edge]=C
+        first=(min(y[a],y[b])+7)//16
+        last=(max(y[a],y[b])-8)//16
+        if A and first<=last:
+            # At the first edge scanline the intersection lies within the
+            # viewport. A one-line edge does not need a representable slope.
+            n=-(B*(first*16+8)+C+A*8)
+            den=A*16
+            slope=(-B*(1<<EDGE_FRAC))//A if first<last else 0
+            origin=(n*(1<<EDGE_FRAC))//den
+            # The active-edge slope fits signed 27 bits, and the origin
+            # fits signed 28 bits. Spare bits carry the first scanline.
+            assert -(1<<26)<=slope<(1<<26) and -(1<<27)<=origin<(1<<27)
+            words[18+2*edge]=(slope&0x07ffffff)|((first&31)<<27)
+            words[19+2*edge]=(origin&0x0fffffff)|((first>>5)<<28)
+    if not empty:
+        for attr in range(3):
+            da1=p[1][attr+2]-p[0][attr+2]; da2=p[2][attr+2]-p[0][attr+2]
+            for axis,n in enumerate((da1*dy2-da2*dy1,dx1*da2-dx2*da1)):
+                g=(abs(n)<<16)//area*(-1 if n<0 else 1)
+                if not -(1<<31)<=g<(1<<31): raise ValueError('gradient overflow')
+                words[11+attr*2+axis]=g
+    return struct.pack('<24I',*(v&0xffffffff for v in words))
+
+
+def prepare_records(records):
+    return tuple(prepare_record(record) for record in records)
+
+
+def prepare_bins(records):
+    """Sixty bands, four 16-bit candidate-mask words per band."""
+    masks=[0]*240
+    for index,record in enumerate(records):
+        lo,hi=struct.unpack_from('<HH',record)
+        first=(lo+7)//16; last=(hi+1-8)//16
+        if first>last: continue
+        for band in range(first//8,last//8+1):
+            masks[band*4+index//16]|=1<<(index%16)
+    return struct.pack('<240H',*masks)
+
+
+def bin_packets(records):
+    data=prepare_bins(records)
+    return [bytes((offset//2,len(data[offset:offset+254])//2))+data[offset:offset+254]
+            for offset in range(0,len(data),254)]
+
+
+@dataclass(frozen=True)
+class PreparedScene:
+    records: tuple[bytes, ...]
+    background: int
+    features: int
+    packing_ms: float
+    bins: tuple[bytes, ...]
+
+
+def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedScene:
+    """CPU-only work: safe to run on a worker while the serial owner waits."""
+    started=time.perf_counter()
+    records=prepare_records(pack_triangles(triangles))
+    struct.pack('<H',background)  # Reject bad backgrounds before any command.
+    features=FEATURE_PREPARED
+    if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
+    if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
+    bins=tuple(bin_packets(records))
+    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins)
 
 
 class Client:
@@ -160,6 +276,7 @@ class Client:
             port = candidates[0]
         self.serial = serial.Serial(port, baud, timeout=0.05, write_timeout=timeout)
         self.timeout, self.retries, self.sequence = timeout, retries, 0
+        self._features = None
         self.serial.reset_input_buffer()
         self.serial.write(b'\0')
         try:
@@ -168,6 +285,8 @@ class Client:
                 raise ValueError('unsupported FPGA capabilities')
             self.capabilities = dict(zip(('width','height','baud','line_limit','line_clocks'),
                                         struct.unpack_from('<HHIHH',info,4)))
+            if self.capabilities['width']!=RENDER_WIDTH:
+                raise ValueError(f"FPGA renders {self.capabilities['width']} samples; expected 640")
         except BaseException:
             self.close()
             raise
@@ -191,25 +310,24 @@ class Client:
             self.serial.write(b'\0'+packet)
             deadline = time.monotonic() + self.timeout
             while time.monotonic() < deadline:
-                value = self.serial.read(1)
-                if not value:
-                    continue
-                if value != b'\0':
-                    buffer.extend(value)
-                    if len(buffer) > 267:
+                # Wait for the first byte, then drain an available USB chunk.
+                # read(large_constant) would wait for the timeout on short ACKs.
+                chunk=self.serial.read(max(1,getattr(self.serial,'in_waiting',0)))
+                for value in chunk:
+                    if value:
+                        buffer.append(value)
+                        if len(buffer)>267: buffer.clear()
+                        continue
+                    try:
+                        response_op,response_seq,result=decode_packet(bytes(buffer))
+                    except ValueError:
                         buffer.clear()
-                    continue
-                try:
-                    response_op, response_seq, result = decode_packet(bytes(buffer))
-                except ValueError:
+                        continue
                     buffer.clear()
-                    continue
-                buffer.clear()
-                if response_op != opcode|0x80 or response_seq != sequence or not result:
-                    continue
-                if result[0]:
-                    raise DeviceError(result[0], result)
-                return result
+                    if response_op!=opcode|0x80 or response_seq!=sequence or not result:
+                        continue
+                    if result[0]: raise DeviceError(result[0],result)
+                    return result
         raise TimeoutError(f'no response to command 0x{opcode:02x} on {self.serial.port}')
 
     def upload_texture(self, slot: int, rgb565: bytes):
@@ -219,14 +337,50 @@ class Client:
             data = rgb565[offset*2:min(offset+126,4096)*2]
             self.command(WRITE_TEXTURE,struct.pack('<BHB',slot,offset,len(data)//2)+data)
 
+    def get_features(self) -> int:
+        if self._features is None:
+            try:
+                result = self.command(GET_FEATURES)
+            except DeviceError as error:
+                if error.status != 1:
+                    raise
+                self._features = 0  # Original protocol-v1 firmware.
+            else:
+                if len(result) != 3:
+                    raise ValueError('invalid feature response')
+                self._features = struct.unpack_from('<H', result, 1)[0]
+        return self._features
+
     def present(self, triangles: list[Triangle], background: int = 0) -> dict:
-        records = pack_triangles(triangles)
-        self.command(BEGIN_SCENE,struct.pack('<H',background))
-        for i in range(0,len(records),5):
-            self.command(DRAW_TRIANGLES,b''.join(records[i:i+5]))
-        result = self.command(PRESENT)
-        generation, cycles, line = struct.unpack_from('<HHH',result,1)
-        return dict(generation=generation, cycles=cycles, busiest_line=line)
+        return self.present_prepared(prepare_scene(triangles,background))
+
+    def present_prepared(self, scene: PreparedScene) -> dict:
+        if scene.features and self.get_features() & scene.features != scene.features:
+            raise RuntimeError('scene features require the updated FPGA bitstream; run make gowin and make program')
+        profile=dict(primitives=len(scene.records),pack_ms=scene.packing_ms)
+        wire_bytes=0
+        def timed_command(name,opcode,payload=b''):
+            nonlocal wire_bytes
+            wire_bytes+=len(payload)+11+(len(payload)+8)//254
+            started=time.perf_counter()
+            try: return self.command(opcode,payload)
+            finally: profile[name]=profile.get(name,0)+(time.perf_counter()-started)*1000
+        started=time.perf_counter()
+        try:
+            timed_command('begin_ms',BEGIN_SCENE,struct.pack('<H',scene.background))
+            for i in range(0,len(scene.records),2):
+                timed_command('draw_ms',DRAW_PREPARED,b''.join(scene.records[i:i+2]))
+            for payload in scene.bins:
+                timed_command('bins_ms',WRITE_BINS,payload)
+            result=timed_command('present_ms',PRESENT)
+        finally:
+            profile['submit_ms']=(time.perf_counter()-started)*1000
+            # Long nonzero COBS runs can add one byte; this is an
+            # upper estimate of request wire time, without retries or response bytes.
+            profile['wire_min_ms']=wire_bytes*10_000/self.capabilities['baud']
+            self.last_profile=profile
+        generation,cycles,line=struct.unpack_from('<HHH',result,1)
+        return dict(generation=generation,cycles=cycles,busiest_line=line)
 
     def clear(self, background: int = 0):
         return self.present([], background)
@@ -242,4 +396,6 @@ class Client:
 def image_texture(path: str) -> bytes:
     from PIL import Image
     image = Image.open(path).convert('RGB').resize((64,64),Image.Resampling.NEAREST)
-    return b''.join(struct.pack('<H',((r>>3)<<11)|((g>>2)<<5)|(b>>3)) for r,g,b in image.getdata())
+    pixels=image.tobytes()
+    return b''.join(struct.pack('<H',((r>>3)<<11)|((g>>2)<<5)|(b>>3))
+                    for r,g,b in zip(pixels[0::3],pixels[1::3],pixels[2::3]))

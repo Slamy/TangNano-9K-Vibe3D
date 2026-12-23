@@ -7,13 +7,13 @@ VVP ?= vvp
 YOSYS ?= yosys
 JOBS ?= 4
 GOWIN_HOME ?= /opt/GOWIN/IDE
-CORE = rtl/divider.sv rtl/geometry.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
+CORE = rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
 VIDEO = $(CORE) rtl/video_core.sv
 RTL = $(VIDEO) rtl/tmds_encoder.sv rtl/hdmi_tx.sv rtl/top.sv
 ASSETS = assets/sine.hex assets/reciprocal.hex assets/texture.hex assets/textures.hex assets/texture_0.hex assets/texture_1.hex assets/texture_2.hex
 VFLAGS = -Wno-WIDTH
 
-.PHONY: all assets test units serializer hdmi render reference video lint synth gowin program clean host serial precision
+.PHONY: all assets test units serializer hdmi render reference video lint synth gowin program clean host serial precision slug slug-host slug-assets edge-walker
 all: test
 assets: $(ASSETS)
 $(ASSETS) &: tools/gen_assets.py
@@ -36,11 +36,24 @@ build/serial.commands build/serial-quick.commands build/serial-precision.command
 	$(PYTHON) tools/serial_fixtures.py > build/serial-fixtures.log
 build/serial_obj/Vserial_harness: $(VIDEO) sim/serial.cpp sim/serial_harness.sv $(ASSETS) | build
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) --top-module serial_harness --Mdir build/serial_obj $(VIDEO) sim/serial_harness.sv $(CURDIR)/sim/serial.cpp > build/serial_compile.log 2>&1
+edge-walker: | build
+	$(PYTHON) sim/test_incremental_edges.py
+	$(PYTHON) tools/edge_vectors.py
+	$(IVERILOG) -g2012 -s edge_walker_test -o build/edge-walker rtl/edge_walker.sv sim/edge_walker.sv
+	$(VVP) build/edge-walker
+slug-assets:
+	$(PYTHON) tools/import_slug.py "$(PS1SLUG_SOURCE)"
+slug-host: | build
+	$(PYTHON) sim/test_slug.py > build/slug_host_test.log 2>&1
+build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/vibe3d.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
+	$(PYTHON) tools/slug_fixtures.py > build/slug-fixtures.log
+slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
+	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
 	$(PYTHON) sim/test_host.py > build/host_test.log 2>&1
 serial: build/serial.commands build/serial-quick.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness | tee build/serial_test.log
-	for phase in {1..13}; do build/serial_obj/Vserial_harness $$phase build/serial-quick.commands; done | tee build/serial_phase_test.log
+	for phase in {1..14}; do build/serial_obj/Vserial_harness $$phase build/serial-quick.commands; done | tee build/serial_phase_test.log
 precision: build/serial-precision.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/serial-precision.commands | tee build/serial_precision_test.log
 render reference video: serial
@@ -53,6 +66,6 @@ gowin: $(ASSETS)
 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
 program:
 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
-test: units serializer hdmi host serial lint
+test: units serializer hdmi host slug-host serial lint
 clean:
 	rm -rf build impl

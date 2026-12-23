@@ -1,8 +1,11 @@
 `timescale 1ns / 1ps
 // Signed restoring divider. Requests must have a nonzero denominator.
+// QUOTIENT_BITS < NUMERATOR_WIDTH clamps larger quotient magnitudes to
+// 1<<QUOTIENT_BITS. The remainder is exact only before saturation.
 module divider #(
     parameter integer DIVISOR_WIDTH = 64,
-    NUMERATOR_WIDTH = 64
+    NUMERATOR_WIDTH = 64,
+    QUOTIENT_BITS = NUMERATOR_WIDTH
 ) (
     input wire clk,
     reset,
@@ -19,11 +22,11 @@ module divider #(
     localparam COUNT_WIDTH=$clog2(NUMERATOR_WIDTH);
     reg [COUNT_WIDTH-1:0] count;
     reg negative_q, negative_r,negative_d,quot_nonzero,rem_nonzero;
-    reg [1:0] phase;
-    localparam NORMALIZE = 0, ITERATE = 1, FINISH = 2, SIGN_FINAL=3;
+    reg [2:0] phase;
+    reg bound_overflow;
+    localparam NORMALIZE = 0, ITERATE = 1, FINISH = 2, SIGN_FINAL=3, BOUND_CHECK=4, BOUND_APPLY=5;
     wire [DIVISOR_WIDTH:0] trial = {rem_work, dividend[NUMERATOR_WIDTH-1]};
-    // Since rem_work < divisor, the extra bit gives the subtraction borrow;
-    // no separate comparator/carry chain is needed before the subtraction.
+    // Since rem_work < divisor, the extra bit gives the subtraction borrow.
     wire [DIVISOR_WIDTH:0] difference = trial - {1'b0, divisor};
     wire subtract_ok = !difference[DIVISOR_WIDTH];
     wire [DIVISOR_WIDTH:0] reduced = subtract_ok ? difference : trial;
@@ -31,6 +34,8 @@ module divider #(
     wire [NUMERATOR_WIDTH-1:0] next_quot = {quot_work[NUMERATOR_WIDTH-2:0], subtract_ok};
     wire [NUMERATOR_WIDTH-1:0] signed_quot = quot_work + {{(NUMERATOR_WIDTH-1){1'b0}},negative_q};
     wire [DIVISOR_WIDTH-1:0] signed_rem = rem_work + {{(DIVISOR_WIDTH-1){1'b0}},negative_r};
+    wire [NUMERATOR_WIDTH-1:0] magnitude_n = dividend + {{(NUMERATOR_WIDTH-1){1'b0}},negative_r};
+    wire [DIVISOR_WIDTH-1:0] magnitude_d = divisor + {{(DIVISOR_WIDTH-1){1'b0}},negative_d};
     always @(posedge clk) begin
         if (reset) begin
             busy <= 0;
@@ -44,7 +49,7 @@ module divider #(
             count <= 0;
             negative_q <= 0;
             negative_r <= 0; negative_d<=0; quot_nonzero<=0; rem_nonzero<=0;
-            phase <= NORMALIZE;
+            phase <= NORMALIZE; bound_overflow<=0;
         end else begin
             done <= 0;
             if (start && !busy) begin
@@ -60,16 +65,31 @@ module divider #(
             end else if (busy) begin
                 case (phase)
                     NORMALIZE: begin
-                        dividend<=dividend+{{(NUMERATOR_WIDTH-1){1'b0}},negative_r};
-                        divisor<=divisor+{{(DIVISOR_WIDTH-1){1'b0}},negative_d};
-                        phase <= ITERATE;
+                        divisor<=magnitude_d;
+                        dividend<=magnitude_n;
+                        if(QUOTIENT_BITS<NUMERATOR_WIDTH) phase<=BOUND_CHECK;
+                        else phase<=ITERATE;
+                    end
+                    BOUND_CHECK: begin
+                        // Separate absolute-value carry chains, overflow compare,
+                        // and state/enables. No arithmetic feeds a wide CE path.
+                        bound_overflow<=(dividend>>QUOTIENT_BITS)>=divisor;
+                        dividend<=dividend<<(NUMERATOR_WIDTH-QUOTIENT_BITS);
+                        rem_work<=dividend>>QUOTIENT_BITS;
+                        count<=NUMERATOR_WIDTH-QUOTIENT_BITS;
+                        phase<=BOUND_APPLY;
+                    end
+                    BOUND_APPLY: begin
+                        if(bound_overflow) begin
+                            quot_work<=1<<QUOTIENT_BITS; rem_work<=0; phase<=FINISH;
+                        end else phase<=ITERATE;
                     end
                     ITERATE: begin
-                        dividend  <= {dividend[NUMERATOR_WIDTH-2:0], 1'b0};
-                        rem_work  <= next_rem;
+                        dividend <= dividend << 1;
+                        rem_work <= next_rem;
                         quot_work <= next_quot;
-                        if (count == NUMERATOR_WIDTH - 1) phase <= FINISH;
-                        else count <= count + 1'b1;
+                        if(count == NUMERATOR_WIDTH-1) phase <= FINISH;
+                        else count <= count+1'b1;
                     end
                     FINISH: begin
                         // Separate complementing from the final carry chain.

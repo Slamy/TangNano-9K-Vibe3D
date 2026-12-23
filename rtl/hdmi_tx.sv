@@ -30,7 +30,7 @@ module hdmi_tx (
     // picture aspect 16:9, full RGB range, VIC 3, no pixel repetition.
     // PB0=0x2a makes HB0+HB1+HB2+PB0..PB13 zero modulo 256.
     localparam [23:0] AVI_HEADER = 24'h0d0282;
-    localparam [55:0] AVI_SUB0 = 56'h0000030828122a;
+    localparam [55:0] AVI_SUB0 = 56'h0000010818123c;
     localparam [31:0] HEADER_CODEWORD = {bch({32'b0, AVI_HEADER}, 24), AVI_HEADER};
     localparam [63:0] SUB0_CODEWORD = {bch(AVI_SUB0, 56), AVI_SUB0};
     // The remaining three seven-byte subpackets and their parity are zero.
@@ -57,14 +57,14 @@ module hdmi_tx (
         end
     endfunction
     wire next_active_line = (y < 479 || y == 524);
-    wire video_preamble = next_active_line && x >= 848 && x < 856;
-    wire video_guard = next_active_line && x >= 856;
+    wire video_preamble = next_active_line && x >= 790 && x < 798;
+    wire video_guard = next_active_line && x >= 798;
     // A single packet in vertical blank: 8 preamble + 2 guard + 32 payload
     // + 2 guard clocks. Both sync signals remain encoded in channel zero.
-    wire island_preamble = y == 480 && x >= 800 && x < 808;
-    wire island_guard = y == 480 && ((x >= 808 && x < 810) || (x >= 842 && x < 844));
-    wire island_payload = y == 480 && x >= 810 && x < 842;
-    wire [4:0] packet_index = x[4:0] - 5'd10;  // (x-810) modulo 32
+    wire island_preamble = y == 480 && x >= 700 && x < 708;
+    wire island_guard = y == 480 && ((x >= 708 && x < 710) || (x >= 742 && x < 744));
+    wire island_payload = y == 480 && x >= 710 && x < 742;
+    wire [4:0] packet_index = x[4:0] - 5'd6;  // (x-710) modulo 32
     wire [5:0] sub_bit0 = {packet_index, 1'b0}, sub_bit1 = {packet_index, 1'b1};
     wire [9:0] encoded_blue, encoded_green, encoded_red;
     tmds_encoder b (

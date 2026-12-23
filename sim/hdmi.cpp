@@ -54,10 +54,10 @@ int main(int argc,char** argv) {
     // Start in vertical blank, as the real core does, then receive two frames.
     for(unsigned row=480;row<480+45+2*525;row++) {
         const unsigned y=row%525;
-        for(unsigned x=0;x<858;x++) {
-            dut.x=x; dut.y=y; dut.de=x<720 && y<480;
-            dut.hsync=!(x>=736 && x<798);
-            dut.vsync=!((y==488 && x>=736)||(y>=489 && y<494)||(y==494 && x<736));
+        for(unsigned x=0;x<800;x++) {
+            dut.x=x; dut.y=y; dut.de=x<640 && y<480;
+            dut.hsync=!(x>=656 && x<752);
+            dut.vsync=!(y>=490 && y<492);
             dut.red=(x+y)&255; dut.green=(3*x+y)&255; dut.blue=(x^y)&255;
             tick();
             unsigned b=dut.blue_word,g=dut.green_word,r=dut.red_word;
@@ -86,7 +86,7 @@ int main(int argc,char** argv) {
                 case VIDEO:
                     require(dut.de && x==pixel,"video data/coordinate alignment");
                     require(video(b)==dut.blue && video(g)==dut.green && video(r)==dut.red,"decoded RGB mismatch");
-                    if(++pixel==720) {lines++; state=CONTROL;}
+                    if(++pixel==640) {lines++; state=CONTROL;}
                     break;
                 case DATA_GUARD:
                     data_guard();
@@ -111,9 +111,9 @@ int main(int argc,char** argv) {
                         for(unsigned n=0;n<14;n++) checksum+=bytes[n];
                         require((checksum&255)==0,"AVI checksum");
                         require((bytes[1]>>5)==0 && (bytes[1]&16),"RGB/active-format flags");
-                        require(((bytes[2]>>4)&3)==2 && (bytes[2]&15)==8,"16:9 picture/active aspect");
+                        require(((bytes[2]>>4)&3)==1 && (bytes[2]&15)==8,"16:9 picture/active aspect");
                         require(((bytes[3]>>2)&3)==2,"full RGB quantization flag");
-                        require(bytes[4]==3 && (bytes[5]&15)==0,"VIC 3 / no pixel repetition");
+                        require(bytes[4]==1 && (bytes[5]&15)==0,"VIC 3 / no pixel repetition");
                         packets++; state=DATA_TRAIL; guard=0;
                     }
                     break;
@@ -126,6 +126,6 @@ int main(int argc,char** argv) {
         }
     }
     require(packets==3 && lines==960,"AVI cadence / video-line count");
-    std::cout<<"PASS HDMI receiver: 960 RGB lines, video/data preambles and guards, three AVI packets, checksum/BCH, VIC 3 and 16:9 flags\n";
+    std::cout<<"PASS HDMI receiver: 960 RGB lines, video/data preambles and guards, three AVI packets, checksum/BCH, VIC 1 and 4:3 flags\n";
     dut.final();
 }

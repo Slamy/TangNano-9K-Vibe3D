@@ -1,5 +1,5 @@
 create_clock -name oscillator -period 37.037037 [get_ports {clk}]
-create_generated_clock -name tmds_clock -source [get_ports {clk}] -multiply_by 5 [get_pins {pll/CLKOUT}]
+create_generated_clock -name tmds_clock -source [get_ports {clk}] -multiply_by 14 -divide_by 3 [get_pins {pll/CLKOUT}]
 create_generated_clock -name render_clock -source [get_ports {clk}] -multiply_by 7 -divide_by 3 [get_pins {render_pll/CLKOUT}]
 create_generated_clock -name pixel_clock -source [get_pins {pll/CLKOUT}] -divide_by 5 [get_pins {div5/CLKOUT}]
 # Pixel and renderer clocks now use different PLLs. Their crossing points

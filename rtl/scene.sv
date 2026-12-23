@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
-// Scene ownership, projected triangle setup, shared textures and admission checking.
-module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
+// Scene ownership, host-prepared descriptor upload, textures and admission checking.
+module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     input wire clk, reset, frame_start, uart_rx,
     output wire uart_tx,
     input wire [10:0] descriptor_address,
@@ -14,6 +14,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
     input wire [15:0] measured_max,
     input wire deadline_error
 );
+    localparam RENDER_WIDTH=640;
     reg active_bank, active_valid;
     wire back_bank=~active_bank;
     // Explicit 512-word banks prevent synthesis rounding 1152 words to 2048.
@@ -35,24 +36,24 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
     reg [15:0] bin_write_data;
     wire [8:0] physical_main_bin=(active_bank ? 9'd240 : 9'd0)+bin_address;
     wire [8:0] physical_back_bin=(back_bank ? 9'd240 : 9'd0)+back_bin_address;
-    wire setup_write;
-    wire [4:0] setup_word;
-    wire [31:0] setup_data;
+    reg upload_write;
+    reg [4:0] upload_word;
+    reg [31:0] upload_data;
     reg [10:0] descriptor_base;
-    wire [10:0] setup_address=descriptor_base+setup_word;
+    wire [10:0] upload_address=descriptor_base+upload_word;
     wire [10:0] address0=active_bank ? check_address : descriptor_address;
     wire [10:0] address1=active_bank ? descriptor_address : check_address;
     always @(posedge clk) begin
-        if(setup_write && !back_bank) case(setup_address[10:9])
-            0:d00[setup_address[8:0]]<=setup_data;
-            1:d01[setup_address[8:0]]<=setup_data;
-            2:d02[setup_address[8:0]]<=setup_data;
+        if(upload_write && !back_bank) case(upload_address[10:9])
+            0:d00[upload_address[8:0]]<=upload_data;
+            1:d01[upload_address[8:0]]<=upload_data;
+            2:d02[upload_address[8:0]]<=upload_data;
             default: begin end
         endcase
-        if(setup_write && back_bank) case(setup_address[10:9])
-            0:d10[setup_address[8:0]]<=setup_data;
-            1:d11[setup_address[8:0]]<=setup_data;
-            2:d12[setup_address[8:0]]<=setup_data;
+        if(upload_write && back_bank) case(upload_address[10:9])
+            0:d10[upload_address[8:0]]<=upload_data;
+            1:d11[upload_address[8:0]]<=upload_data;
+            2:d12[upload_address[8:0]]<=upload_data;
             default: begin end
         endcase
         r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]];
@@ -81,18 +82,9 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
         .payload_address(payload_address),.payload_data(payload_data),.duplicate(duplicate),
         .reply_start(reply_start),.reply_replay(reply_replay),.reply_length(reply_length),
         .reply_data(reply_data),.reply_done(reply_done),.protocol_errors(protocol_errors));
-    reg setup_load, setup_start;
-    reg [3:0] setup_load_word, word_index;
-    reg [31:0] setup_load_data;
+    reg [4:0] word_index;
     reg [1:0] texture_id;
-    wire setup_done, setup_invalid, setup_degenerate;
-    wire signed [15:0] setup_min_y, setup_max_y;
-    geometry setup (
-        .clk(clk),.reset(reset),.load(setup_load),.start(setup_start),
-        .load_word(setup_load_word),.load_data(setup_load_data),.texture_id(texture_id),
-        .busy(),.done(setup_done),.invalid(setup_invalid),.degenerate(setup_degenerate),
-        .min_y(setup_min_y),.max_y(setup_max_y),.descriptor_write(setup_write),
-        .write_word(setup_word),.write_data(setup_data));
+    reg [17:0] prepared_q;
     reg check_start;
     reg [8:0] check_y;
     wire check_done, check_busy;
@@ -107,30 +99,35 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
     reg [2:0] batch_count;
     always @(posedge clk) begin
         case(payload_length)
-            50: batch_count<=1; 100: batch_count<=2; 150: batch_count<=3;
-            200: batch_count<=4; 250: batch_count<=5; default: batch_count<=0;
+            96: batch_count<=1; 192: batch_count<=2; default: batch_count<=0;
         endcase
     end
     reg command_pending;
     always @(posedge clk) if(reset) command_pending<=0; else command_pending<=request_valid;
-    reg op_hello,op_status,op_begin,op_draw,op_present,op_abort,op_texture;
+    reg op_features,op_hello,op_status,op_begin,op_draw,op_present,op_abort,op_texture,op_bins;
     always @(posedge clk) begin
-        op_hello<=opcode==8'h01; op_status<=opcode==8'h02; op_begin<=opcode==8'h10;
-        op_draw<=opcode==8'h11; op_present<=opcode==8'h12; op_abort<=opcode==8'h13; op_texture<=opcode==8'h20;
+        op_features<=opcode==8'h03; op_hello<=opcode==8'h01; op_status<=opcode==8'h02; op_begin<=opcode==8'h10;
+        op_draw<=opcode==8'h14; op_bins<=opcode==8'h15; op_present<=opcode==8'h12; op_abort<=opcode==8'h13; op_texture<=opcode==8'h20;
     end
-    reg length_empty,length_two,texture_length_ok,capacity_exceeded;
-    reg slot_invalid,reserved_nonzero,texture_header_invalid,draw_last;
+    reg length_empty,length_two,texture_length_ok,bins_length_ok,capacity_exceeded;
+    reg slot_invalid,texture_header_invalid,draw_last;
+    reg [8:0] expected_texture_length;
+    reg [16:0] texture_end;
+    always @(posedge clk) begin
+        expected_texture_length<=9'd4+{payload_data,1'b0};
+        texture_end<={1'b0,texture_offset}+{9'd0,payload_data};
+    end
     always @(posedge clk) begin
         length_empty<=payload_length==0;
         length_two<=payload_length==2;
+        bins_length_ok<=payload_length>=4 && payload_length<=256 && !payload_length[0];
         texture_length_ok<=payload_length>=6 && payload_length<=256 && !payload_length[0];
         capacity_exceeded<={1'b0,triangle_count}+{5'd0,batch_count}>8'd64;
         draw_last<=cursor==payload_length;
         slot_invalid<=payload_data>2;
-        reserved_nonzero<=payload_data!=0;
         texture_header_invalid<=payload_data==0 || payload_data>126 ||
-            payload_length!=4+{payload_data,1'b0} || texture_offset>4095 ||
-            {1'b0,texture_offset}+{9'd0,payload_data}>17'd4096;
+            payload_length!={7'd0,expected_texture_length} || texture_offset>4095 ||
+            texture_end>17'd4096;
     end
     reg building, poisoned;
     reg [6:0] triangle_count;
@@ -146,16 +143,10 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
     localparam [26:0] IDLE=27'd1<<0;
     localparam [26:0] REPLY=27'd1<<1;
     localparam [26:0] BEGIN_CLEAR=27'd1<<2;
-    localparam [26:0] DRAW_META=27'd1<<3;
-    localparam [26:0] DRAW_RESERVED=27'd1<<4;
     localparam [26:0] DRAW_BYTES=27'd1<<5;
     localparam [26:0] DRAW_WORD=27'd1<<6;
-    localparam [26:0] SETUP_START=27'd1<<7;
-    localparam [26:0] SETUP_WAIT=27'd1<<8;
-    localparam [26:0] BIN_READ=27'd1<<9;
-    localparam [26:0] BIN_WAIT=27'd1<<10;
-    localparam [26:0] BIN_UPDATE=27'd1<<11;
-    localparam [26:0] BIN_NEXT=27'd1<<12;
+    localparam [26:0] UPLOAD_SETTLE=27'd1<<7;
+    localparam [26:0] UPLOAD_NEXT=27'd1<<8;
     localparam [26:0] TEXTURE_HEADER=27'd1<<13;
     localparam [26:0] TEXTURE_LOW=27'd1<<14;
     localparam [26:0] TEXTURE_HIGH=27'd1<<15;
@@ -169,22 +160,39 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
     localparam [26:0] REPLY_LAUNCH=27'd1<<23;
     localparam [26:0] PAYLOAD_WAIT2=27'd1<<24;
     localparam [26:0] CHECK_SETTLE=27'd1<<25, CHECK_RESULT=27'd1<<26;
+    // Keep descriptor-range comparisons out of the command FSM enable path.
+    reg descriptor_invalid;
+    always @(posedge clk) descriptor_invalid <= (word_index==0 && (word_buffer[15:0]>7680 || word_buffer[31:16]>7680)) ||
+                        (word_index==1 && (word_buffer[15:0]>RENDER_WIDTH*16 || word_buffer[31:16]>7680)) ||
+                        (word_index==2 && (word_buffer<4 || word_buffer>262143)) ||
+                        ((word_index==3 || word_index==4) && word_buffer>{14'd0,prepared_q}) ||
+                        ((word_index==5 || word_index==7 || word_index==9) &&
+                         ($signed(word_buffer[15:0])>7680 || $signed(word_buffer[15:0])< -7680 ||
+                          $signed(word_buffer[31:16])>RENDER_WIDTH*16 || $signed(word_buffer[31:16])< -RENDER_WIDTH*16)) ||
+                        ((word_index==6 || word_index==8 || word_index==10) &&
+                         ($signed(word_buffer)>134217728 || $signed(word_buffer)< -134217728)) ||
+                        (word_index==17 && (word_buffer[1:0]>2 || word_buffer[31:24]!=0 ||
+                         (word_buffer[3] && (word_buffer[13:4]>=RENDER_WIDTH || word_buffer[23:14]>=RENDER_WIDTH ||
+                                           word_buffer[13:4]>word_buffer[23:14]))));
+    localparam [26:0] DRAW_CHECK=27'd1<<3, PAYLOAD_WAIT3=27'd1<<4;
     reg [8:0] cursor;
     reg [1:0] byte_no;
     reg [31:0] word_buffer;
-    reg [5:0] band, last_band;
     reg [7:0] clear_index;
     reg [15:0] texture_offset;
     reg [7:0] texel_count;
     reg [7:0] header_index;
     reg [7:0] texture_low;
-    reg region_empty;
-    reg [15:0] first_line;
-    reg signed [15:0] last_line;
+    reg [7:0] bin_offset;
+    reg [63:0] allowed_triangles;
+    reg [15:0] allowed_bin;
+    reg bin_header_invalid, bin_mask_invalid;
     always @(posedge clk) begin
-        region_empty<=last_line<0 || first_line>479 || first_line>last_line;
-        first_line<=(setup_min_y+16'd7)>>4;
-        last_line<=($signed(setup_max_y)-16'sd8)>>>4;
+        for(integer i=0;i<64;i=i+1) allowed_triangles[i]<=triangle_count>i;
+        allowed_bin<=allowed_triangles >> {bin_offset[1:0],4'd0};
+        bin_mask_invalid<=({payload_data,texture_low} & ~allowed_bin)!=0;
+        bin_header_invalid<=payload_data==0 || payload_data>127 || payload_length!=2+{payload_data,1'b0} ||
+            {1'b0,bin_offset}+{1'b0,payload_data}>240;
     end
     task automatic read_payload(input [7:0] address, input [26:0] ret);
         begin payload_address<=address; read_return<=ret; state<=PAYLOAD_WAIT; end
@@ -197,14 +205,14 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
             active_bank<=0; active_valid<=0; background<=0; generation<=0;
             descriptor_base<=0; bin_write<=0; back_bin_address<=0; bin_write_data<=0;
             payload_address<=0; reply_start<=0; reply_replay<=0; reply_data<=0; reply_length<=0; reply_kind<=0; reply_status<=0;
-            setup_load<=0; setup_start<=0; setup_load_word<=0; word_index<=0; setup_load_data<=0; texture_id<=0;
+            upload_write<=0; upload_word<=0; upload_data<=0; word_index<=0; texture_id<=0; prepared_q<=0;
             check_start<=0; check_y<=0; building<=0; poisoned<=0; triangle_count<=0;
             staged_background<=0; active_max<=0; predicted_max<=0; busiest_line<=0; state<=IDLE; read_return<=IDLE;
-            cursor<=0; byte_no<=0; word_buffer<=0; band<=0; last_band<=0; clear_index<=0;
-            texture_offset<=0; texel_count<=0; header_index<=0; texture_low<=0;
+            cursor<=0; byte_no<=0; word_buffer<=0; clear_index<=0;
+            bin_offset<=0; texture_offset<=0; texel_count<=0; header_index<=0; texture_low<=0;
             texture_write<=0; texture_address<=0; texture_data<=0;
         end else begin
-            bin_write<=0; texture_write<=0; setup_load<=0; setup_start<=0; check_start<=0; reply_start<=0;
+            bin_write<=0; texture_write<=0; upload_write<=0; check_start<=0; reply_start<=0;
             if(state[17] || state[18]) back_bin_address<=check_bin_address;
             state<=0;
             case(1'b1) // synthesis parallel_case
@@ -214,7 +222,10 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                 end
                 state[24]: begin
                     state<=27'd1<<24;
- state<=read_return;
+ state<=PAYLOAD_WAIT3;
+                end
+                state[4]: begin
+                    state<=read_return;
                 end
                 state[22]: begin
                     state<=27'd1<<22;
@@ -223,9 +234,9 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                     case(reply_kind)
                         1: begin
                             reply_data[15:8]<=1; reply_data[23:16]<=64; reply_data[31:24]<=3;
-                            reply_data[47:32]<=720; reply_data[63:48]<=480;
+                            reply_data[47:32]<=RENDER_WIDTH; reply_data[63:48]<=480;
                             reply_data[95:64]<=BAUD; reply_data[111:96]<=1800;
-                            reply_data[127:112]<=2002; reply_length<=16;
+                            reply_data[127:112]<=2000; reply_length<=16;
                         end
                         2: begin
                             reply_data[23:8]<=generation;
@@ -242,6 +253,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                         4: begin
                             reply_data[23:8]<=predicted_max; reply_data[39:24]<={7'd0,busiest_line}; reply_length<=5;
                         end
+                        5: begin reply_data[23:8]<=16'd7; reply_length<=3; end
                         default: reply_length<=1;
                     endcase
                     state<=REPLY_LAUNCH;
@@ -257,6 +269,8 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                     reply_replay<=0;
                     if(duplicate) begin reply_start<=1; reply_replay<=1; state<=REPLY; end
                     else case(1'b1) // synthesis parallel_case
+                        op_features: if(!length_empty) respond(2);
+                        else begin reply_status<=0; reply_kind<=5; state<=REPLY_BUILD; end
                         op_hello: if(!length_empty) respond(2);
                         else begin reply_status<=0; reply_kind<=1; state<=REPLY_BUILD; end
                         op_status: if(!length_empty) respond(2);
@@ -266,12 +280,15 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                         op_draw: if(!building || poisoned) respond(3);
                         else if(batch_count==0) begin poisoned<=1; respond(2); end
                         else if(capacity_exceeded) begin poisoned<=1; respond(4); end
-                        else begin cursor<=0; read_payload(0,DRAW_META); end
+                        else begin cursor<=0; word_index<=0; byte_no<=0; read_payload(0,DRAW_BYTES); end
                         op_present: if(!length_empty) respond(2);
                         else if(!building || poisoned) respond(3);
                         else begin predicted_max<=0; busiest_line<=0; check_y<=0; state<=CHECK_START; end
                         op_abort: if(!length_empty) respond(2);
                         else begin building<=0; poisoned<=0; triangle_count<=0; respond(0); end
+                        op_bins: if(!building || poisoned) respond(3);
+                        else if(!bins_length_ok) begin poisoned<=1; respond(2); end
+                        else begin cursor<=0; header_index<=0; read_payload(0,TEXTURE_HEADER); end
                         op_texture: if(!texture_length_ok) respond(2);
                         else begin cursor<=0; header_index<=0; read_payload(0,TEXTURE_HEADER); end
                         default: respond(1);
@@ -286,7 +303,11 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                     state<=27'd1<<13;
  begin
                     // Also assemble the two-byte BEGIN_SCENE background here.
-                    if(op_begin) begin
+                    if(op_bins) begin
+                        if(header_index==0) begin bin_offset<=payload_data; header_index<=1; read_payload(1,TEXTURE_HEADER); end
+                        else if(bin_header_invalid) begin poisoned<=1; respond(2); end
+                        else begin texel_count<=payload_data; cursor<=2; read_payload(2,TEXTURE_LOW); end
+                    end else if(op_begin) begin
                         if(header_index==0) begin staged_background[7:0]<=payload_data; read_payload(1,TEXTURE_HEADER); header_index<=1; end
                         else begin
                             staged_background[15:8]<=payload_data; clear_index<=0; state<=BEGIN_CLEAR;
@@ -319,74 +340,46 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                     else clear_index<=clear_index+1'b1;
                 end
                 end
-                state[3]: begin
-                    state<=27'd1<<3;
- begin
-                    texture_id<=payload_data[1:0];
-                    if(slot_invalid) begin poisoned<=1; respond(2); end
-                    else begin cursor<=cursor+1'b1; read_payload(cursor+1'b1,DRAW_RESERVED); end
-                end
-                end
-                state[4]: begin
-                    state<=27'd1<<4;
- if(reserved_nonzero) begin poisoned<=1; respond(2); end
-                else begin
-                    cursor<=cursor+1'b1; byte_no<=0;
-                    word_index<=0; read_payload(cursor+1'b1,DRAW_BYTES);
-                end
-                end
                 state[5]: begin
                     state<=27'd1<<5;
  begin
                     word_buffer[byte_no*8+:8]<=payload_data;
                     cursor<=cursor+1'b1; payload_address<=cursor+1'b1;
-                    if(byte_no==3) state<=DRAW_WORD;
+                    if(byte_no==3) state<=DRAW_CHECK;
                     else begin byte_no<=byte_no+1'b1; read_payload(cursor+1'b1,DRAW_BYTES); end
                 end
+                end
+                state[3]: begin
+                    state<=DRAW_WORD;
                 end
                 state[6]: begin
                     state<=27'd1<<6;
  begin
-                    setup_load_data<=word_buffer; setup_load_word<=word_index; setup_load<=1;
-                    if(word_index==11) state<=SETUP_START;
-                    else begin word_index<=word_index+1'b1; byte_no<=0; state<=DRAW_BYTES; end
+                    // Packets are CRC checked before entering this state.
+                    // Range checks keep malformed descriptors within the
+                    // renderer's arithmetic and memory addressing contract.
+                    if (descriptor_invalid) begin
+                        poisoned<=1; respond(5);
+                    end else begin
+                        upload_data<=word_buffer; upload_word<=word_index; upload_write<=1;
+                        if(word_index==2) prepared_q<=word_buffer[17:0];
+                        if(word_index==23) state<=UPLOAD_SETTLE;
+                        else begin word_index<=word_index+1'b1; byte_no<=0; state<=DRAW_BYTES; end
+                    end
                 end
                 end
                 state[7]: begin
-                    state<=27'd1<<7;
- begin setup_start<=1; state<=SETUP_WAIT; end
+                    state<=UPLOAD_NEXT;
                 end
                 state[8]: begin
-                    state<=27'd1<<8;
- if(setup_done) begin
-                    if(setup_invalid) begin poisoned<=1; respond(5); end
-                    else if(setup_degenerate || region_empty) state<=DRAW_NEXT;
-                    else begin band<=first_line[8:3]; last_band<=last_line[8:3]; state<=BIN_READ; end
-                end
-                end
-                state[9]: begin
-                    state<=27'd1<<9;
- begin back_bin_address<={band,2'b00}+triangle_count[5:4]; state<=BIN_WAIT; end
-                end
-                state[10]: begin
-                    state<=27'd1<<10;
- state<=BIN_UPDATE;
-                end
-                state[11]: begin
-                    state<=27'd1<<11;
- begin bin_write_data<=back_bin_data|(16'd1<<triangle_count[3:0]); bin_write<=1; state<=BIN_NEXT; end
-                end
-                state[12]: begin
-                    state<=27'd1<<12;
- if(band==last_band) state<=DRAW_NEXT;
-                else begin band<=band+1'b1; state<=BIN_READ; end
+                    state<=DRAW_NEXT;
                 end
                 state[20]: begin
                     state<=27'd1<<20;
  begin
-                    triangle_count<=triangle_count+1'b1; descriptor_base<=descriptor_base+11'd18;
+                    triangle_count<=triangle_count+1'b1; descriptor_base<=descriptor_base+11'd24;
                     if(draw_last) respond(0);
-                    else state<=DRAW_META;
+                    else begin word_index<=0; byte_no<=0; read_payload(cursor[7:0],DRAW_BYTES); end
                 end
                 end
                 state[14]: begin
@@ -396,14 +389,22 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
                 state[15]: begin
                     state<=27'd1<<15;
  begin
-                    texture_data<={payload_data,texture_low}; texture_address<={texture_id,texture_offset[11:0]}; texture_write<=1;
-                    cursor<=cursor+1'b1; payload_address<=cursor+1'b1; state<=TEXTURE_NEXT;
+                    if(op_bins) begin
+                        if (bin_mask_invalid) begin poisoned<=1; respond(5); end
+                        else begin
+                            bin_write_data<={payload_data,texture_low}; back_bin_address<=bin_offset; bin_write<=1;
+                            cursor<=cursor+1'b1; payload_address<=cursor+1'b1; state<=TEXTURE_NEXT;
+                        end
+                    end else begin
+                        texture_data<={payload_data,texture_low}; texture_address<={texture_id,texture_offset[11:0]}; texture_write<=1;
+                        cursor<=cursor+1'b1; payload_address<=cursor+1'b1; state<=TEXTURE_NEXT;
+                    end
                 end
                 end
                 state[16]: begin
                     state<=27'd1<<16;
  if(texel_count==1) respond(0);
-                else begin texel_count<=texel_count-1'b1; texture_offset<=texture_offset+1'b1; state<=TEXTURE_LOW; end
+                else begin texel_count<=texel_count-1'b1; texture_offset<=texture_offset+1'b1; bin_offset<=bin_offset+1'b1; state<=TEXTURE_LOW; end
                 end
                 state[17]: begin
                     state<=27'd1<<17;

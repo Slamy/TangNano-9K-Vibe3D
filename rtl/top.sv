@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-module top #(parameter UART_BAUD=1000000) (
+module top #(parameter UART_BAUD=3000000) (
     input wire clk,
     reset_n,
     input wire uart_rx,
@@ -9,11 +9,11 @@ module top #(parameter UART_BAUD=1000000) (
     output wire [5:0] led_n
 );
     wire fast_clk, render_clk, pixel_clk, locked;
-    // 27 MHz pixels and 135 MHz DDR serialization for CTA VIC 3.
+    // 25.2 MHz pixels and 126 MHz DDR serialization for VGA.
     rPLL #(
         .FCLKIN("27"),
-        .IDIV_SEL(0),
-        .FBDIV_SEL(4),
+        .IDIV_SEL(2),
+        .FBDIV_SEL(13),
         .ODIV_SEL(4),
         .DYN_IDIV_SEL("false"),
         .DYN_FBDIV_SEL("false"),

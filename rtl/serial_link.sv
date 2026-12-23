@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // Stop-and-wait COBS transport. No command side effect occurs before CRC validation.
-module serial_link #(parameter CLOCK_HZ=63000000, BAUD=1000000) (
+module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     input wire clk, reset, rx,
     output wire tx,
     output reg request_valid,

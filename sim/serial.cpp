@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+static constexpr unsigned UART_BAUD=3000000;
+static constexpr unsigned UART_BIT_CLOCKS=63000000/UART_BAUD;
 static void require(bool condition,const std::string& message) { if(!condition) throw std::runtime_error(message); }
 static uint16_t crc16(const std::vector<uint8_t>& data,size_t length) {
     uint16_t crc=65535;
@@ -33,42 +35,49 @@ int main(int argc,char** argv) {
     Verilated::commandArgs(argc,argv);
     Vserial_harness dut;
     uint64_t time=0;
-    const unsigned phase=argc>1 ? std::stoul(argv[1])%14 : 0;
+    const unsigned phase=argc>1 ? std::stoul(argv[1])%15 : 0;
     bool old_render=false,old_pixel=false,freeze_render=false,allow_fault=false;
     int rx_phase=-1,rx_count=0; uint8_t rx_shift=0;
     std::deque<uint8_t> received;
-    std::vector<uint32_t> current(720*480),latest;
+    std::vector<uint32_t> current(640*480),latest;
     unsigned observed_generation=0,current_generation=0,latest_generation=65535,frame_count=0,checked_lines=0;
     unsigned worst=0;
+    uint64_t overlap_cycles=0, fetch_overlap=0, triple_overlap=0;
+    uint64_t state_counts[27]={};
+    bool profile_commands=argc>3 && std::string(argv[3])=="--profile";
     auto step=[&]() {
-        bool render=!freeze_render && time%6>=3,pixel=(time+phase)%14>=7;
+        bool render=!freeze_render && time%6>=3,pixel=(time+phase)%15>=7;
         dut.render_clk=render; dut.pixel_clk=pixel; dut.eval(); time++;
         if(!dut.reset_render && dut.generation!=observed_generation)
             require(dut.raster_y>=480,"scene switched during active video: "+std::to_string(observed_generation)+" -> "+std::to_string(dut.generation)+" y="+std::to_string(dut.video_y)+" x="+std::to_string(dut.video_x));
         observed_generation=dut.generation;
         if(render && !old_render && !dut.reset_render) {
+            if(dut.prep_during_draw) overlap_cycles++;
+            if(dut.fetch_during_prepare) fetch_overlap++;
+            if(dut.three_stage_overlap) triple_overlap++;
+            for(unsigned i=0;i<27;i++) if(dut.command_state & (1u<<i)) state_counts[i]++;
             if(!allow_fault) require(!dut.deadline_error,"unexpected video deadline fault");
             if(dut.render_done && dut.generation) {
                 require(dut.actual_cycles<=dut.predicted_max,"budget underestimated actual line "+std::to_string(dut.rendered_y)+" actual "+std::to_string(dut.actual_cycles)+" predicted "+std::to_string(dut.predicted_max));
                 worst=std::max(worst,unsigned(dut.actual_cycles)); checked_lines++;
             }
-            if(rx_phase<0) { if(!dut.uart_tx) { rx_phase=0; rx_count=31; rx_shift=0; } }
+            if(rx_phase<0) { if(!dut.uart_tx) { rx_phase=0; rx_count=UART_BIT_CLOCKS/2; rx_shift=0; } }
             else if(rx_count) rx_count--;
             else {
                 if(rx_phase==0) require(!dut.uart_tx,"UART start");
                 else if(rx_phase<=8) rx_shift|=uint8_t(dut.uart_tx)<<(rx_phase-1);
                 else { require(dut.uart_tx,"UART stop"); received.push_back(rx_shift); rx_phase=-1; }
-                if(rx_phase>=0) { rx_phase++; rx_count=62; }
+                if(rx_phase>=0) { rx_phase++; rx_count=UART_BIT_CLOCKS-1; }
             }
         }
         if(pixel && !old_pixel && !dut.reset_pixel) {
-            require(dut.de==(dut.video_x<720 && dut.video_y<480),"DE alignment");
-            require(dut.hsync==!(dut.video_x>=736 && dut.video_x<798),"HS timing");
-            require(dut.vsync==!((dut.video_y==488&&dut.video_x>=736)||(dut.video_y>=489&&dut.video_y<494)||(dut.video_y==494&&dut.video_x<736)),"VS timing");
+            require(dut.de==(dut.video_x<640 && dut.video_y<480),"DE alignment");
+            require(dut.hsync==!(dut.video_x>=656 && dut.video_x<752),"HS timing");
+            require(dut.vsync==!(dut.video_y>=490&&dut.video_y<492),"VS timing");
             if(dut.de) {
                 if(dut.video_x==0 && dut.video_y==0) current_generation=dut.generation;
-                current[dut.video_y*720+dut.video_x]=(unsigned(dut.red)<<16)|(unsigned(dut.green)<<8)|dut.blue;
-                if(dut.video_x==719 && dut.video_y==479) {
+                current[dut.video_y*640+dut.video_x]=(unsigned(dut.red)<<16)|(unsigned(dut.green)<<8)|dut.blue;
+                if(dut.video_x==639 && dut.video_y==479) {
                     latest=current; latest_generation=current_generation; frame_count++;
                 }
             }
@@ -76,19 +85,22 @@ int main(int argc,char** argv) {
         old_render=render; old_pixel=pixel;
     };
     auto clocks=[&](uint64_t count) { for(uint64_t n=0;n<count*6;n++) step(); };
-    const unsigned host_bit_clocks=62+phase%3;
+    // +/- 1/3 render clock per bit tests +/-1.6% baud error at 3 Mbaud.
+    // Fractional-clock edges also exercise asynchronous RX synchronization.
+    const int host_bit_ticks=int(UART_BIT_CLOCKS*6)+2*(int(phase%3)-1);
+    auto host_bit=[&]() { for(int tick=0;tick<host_bit_ticks;tick++) step(); };
     auto send=[&](uint8_t value) {
-        dut.uart_rx=0; clocks(host_bit_clocks);
-        for(unsigned bit=0;bit<8;bit++) { dut.uart_rx=(value>>bit)&1; clocks(host_bit_clocks); }
-        dut.uart_rx=1; clocks(host_bit_clocks);
+        dut.uart_rx=0; host_bit();
+        for(unsigned bit=0;bit<8;bit++) { dut.uart_rx=(value>>bit)&1; host_bit(); }
+        dut.uart_rx=1; host_bit();
     };
     dut.reset_render=1; dut.reset_pixel=1; dut.uart_rx=1; clocks(10);
     dut.reset_render=0; dut.reset_pixel=0; clocks(10);
     // A bad UART stop bit must poison only that packet, then a delimiter recovers.
     if(phase==0) {
-        dut.uart_rx=0; clocks(63);
-        for(unsigned bit=0;bit<8;bit++) { dut.uart_rx=(0x55>>bit)&1; clocks(63); }
-        dut.uart_rx=0; clocks(63); dut.uart_rx=1; clocks(252); send(0); clocks(100);
+        dut.uart_rx=0; clocks(UART_BIT_CLOCKS);
+        for(unsigned bit=0;bit<8;bit++) { dut.uart_rx=(0x55>>bit)&1; clocks(UART_BIT_CLOCKS); }
+        dut.uart_rx=0; clocks(UART_BIT_CLOCKS); dut.uart_rx=1; clocks(4*UART_BIT_CLOCKS); send(0); clocks(100);
         require(received.empty(),"framing error produced a response");
     }
     std::ifstream commands(argc>2 ? argv[2] : "build/serial.commands"); require(bool(commands),"missing command fixtures");
@@ -100,7 +112,10 @@ int main(int argc,char** argv) {
         received.clear();
         std::vector<uint8_t> packet;
         for(size_t i=0;i<hex.size();i+=2) packet.push_back(std::stoul(hex.substr(i,2),nullptr,16));
+        uint64_t command_start=time, before[27];
+        std::copy(std::begin(state_counts),std::end(state_counts),before);
         for(auto byte:packet) send(byte);
+        uint64_t sent_time=time;
         std::vector<uint8_t> response;
         uint64_t deadline=time+6ULL*63000000*2;
         if(expected<0) { clocks(expected==-2 ? 6300100 : 10000); require(received.empty(),"bad packet produced response"); continue; }
@@ -117,12 +132,33 @@ int main(int argc,char** argv) {
         require(raw[1]==(request[1]|0x80) && raw[2]==request[2] && raw[3]==request[3],"response sequence/opcode mismatch");
         require(raw[6]==expected,"wrong status command "+std::to_string(command_number)+": got "+std::to_string(raw[6])+" expected "+std::to_string(expected));
         if(expected_count>=0) require(raw[1]==0x82 && raw[10]==expected_count,"replayed draw changed triangle count");
+        if(profile_commands && raw[1]==0x92 && raw[6]==6)
+            std::cout<<"REJECT clocks="<<(raw[7]+256*raw[8])<<" line="<<(raw[9]+256*raw[10])<<std::endl;
         if(raw[1]==0x92 && expected==0) require(raw[9]+256*raw[10]<1800,"accepted over-budget scene");
-        if(capture!="-") {
+        if(raw[1]==0x81 && raw[6]==0) {
+            require(raw.size()==24,"HELLO length");
+            require(raw[10]+256*raw[11]==dut.render_width,"HELLO render width");
+            unsigned baud=unsigned(raw[14])|(unsigned(raw[15])<<8)|(unsigned(raw[16])<<16)|(unsigned(raw[17])<<24);
+            require(baud==UART_BAUD,"HELLO baud does not match test transport");
+        }
+        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==7 && raw[8]==0,"wrong feature response");
+        if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12)) {
+            auto ms=[](uint64_t ticks) { return double(ticks)/(6.0*63000.0); };
+            auto cycles_ms=[&](unsigned i) { return double(state_counts[i]-before[i])/63000.0; };
+            std::cout<<"PROFILE op="<<unsigned(request[1])<<" bytes="<<packet.size()
+                     <<" wire_ms="<<ms(sent_time-command_start)<<" total_ms="<<ms(time-command_start)
+                     <<" setup_ms="<<cycles_ms(7)+cycles_ms(8)
+                     <<" validation_ms="<<cycles_ms(17)+cycles_ms(18)+cycles_ms(25)+cycles_ms(26)
+                     <<" vblank_wait_ms="<<cycles_ms(19)<<std::endl;
+        }
+        if(capture!="-" && raw[6]==0) {
             unsigned previous_frames=frame_count,expected_generation=dut.generation;
             while(frame_count<previous_frames+1 || latest_generation!=expected_generation) step();
             std::ifstream file(capture,std::ios::binary); require(bool(file),"missing reference capture");
-            for(unsigned n=0;n<720*480;n++) {
+            for(unsigned n=0;n<640*480;n++) {
+                // Source sample for output x is floor((2*x+1)/5); seek only
+                // within the current line to verify every repeated pixel.
+                file.seekg(n*2,std::ios::beg);
                 unsigned a=file.get(),b=file.get(); require(a<256 && b<256,"short reference");
                 unsigned color=a+(b<<8);
                 unsigned r=(color>>11)&31,g=(color>>5)&63,bl=color&31;
@@ -144,5 +180,5 @@ int main(int argc,char** argv) {
         require(std::all_of(latest.begin(),latest.end(),[](uint32_t color){return color==0;}),"reset scanout was not black");
         std::cout<<"PASS forced starvation, reset during active video, and recovery to black"<<std::endl;
     }
-    std::cout<<"PASS UART scene integration phase "<<phase<<": "<<command_number<<" commands, "<<frame_count<<" video frames, "<<checked_lines<<" bounded lines; max "<<worst<<" cycles"<<std::endl;
+    std::cout<<"PASS UART scene integration phase "<<phase<<": "<<command_number<<" commands, "<<frame_count<<" video frames, "<<checked_lines<<" bounded lines; max "<<worst<<" cycles; "<<overlap_cycles<<" preparation/pixel overlap clocks; "<<fetch_overlap<<" fetch/prepare overlap clocks; "<<triple_overlap<<" triple overlap clocks"<<std::endl;
 }

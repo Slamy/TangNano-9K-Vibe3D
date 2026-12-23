@@ -5,6 +5,7 @@ module geometry (
     input wire [3:0] load_word,
     input wire [31:0] load_data,
     input wire [1:0] texture_id,
+    input wire color_key, rectangle,
     output reg busy, done, invalid, degenerate,
     output reg signed [15:0] min_y, max_y,
     output reg descriptor_write,
@@ -124,12 +125,12 @@ module geometry (
                 select_b = dy10;
             end
             state[28]: begin
-                select_a = px[edge_no];
-                select_b = py[next_edge];
+                select_a = edge_x0;
+                select_b = edge_y1;
             end
             state[29]: begin
-                select_a = px[next_edge];
-                select_b = py[edge_no];
+                select_a = edge_x1;
+                select_b = edge_y0;
             end
             state[33]: begin
                 select_a = da10;
@@ -185,6 +186,18 @@ module geometry (
         end
     endtask
     reg input_error, validation_pending, validation_first;
+    reg rectangle_invalid,rectangle_empty,rectangle_underflow;
+    reg signed [15:0] exclusive_max_y;
+    reg [9:0] rectangle_left,rectangle_right;
+    always @(posedge clk) begin
+        rectangle_invalid <= px[0]!=px[2] || py[0]!=py[1] || px[1]<=px[0] || py[2]<=py[0] ||
+            aq[0]!=aq[1] || aq[0]!=aq[2];
+        rectangle_left <= (px[0]+16'd7)>>4;
+        rectangle_right <= (px[1]-16'd9)>>4;
+        rectangle_underflow<=px[1]<9;
+        rectangle_empty<=rectangle_underflow || rectangle_left>rectangle_right;
+        exclusive_max_y<=max_y-16'd1;
+    end
     reg [1:0] validation_kind;
     reg [31:0] validation_data;
     reg [17:0] validation_q;
@@ -205,8 +218,8 @@ module geometry (
             if(validation_pending) begin
                 case(validation_kind)
                     0: begin
-                        if(validation_first) input_error<=validation_data[15:0]>11520 || validation_data[31:16]>7680;
-                        else if(validation_data[15:0]>11520 || validation_data[31:16]>7680) input_error<=1;
+                        if(validation_first) input_error<=validation_data[15:0]>4096 || validation_data[31:16]>7680;
+                        else if(validation_data[15:0]>4096 || validation_data[31:16]>7680) input_error<=1;
                     end
                     1: if(validation_data<4 || validation_data>262143) input_error<=1;
                     default: if(validation_data>{14'd0,validation_q}) input_error<=1;
@@ -236,13 +249,13 @@ module geometry (
                         state<=49'd1<<0;
  if(start) begin
                         busy<=1; invalid<=0; degenerate<=0;
-                        store_word(17,{30'b0,texture_id});
+                        store_word(17,{8'b0,rectangle_right,rectangle_left,rectangle,color_key,texture_id});
                         state<=ST_1;
                     end
                     end
                     state[1]: begin
                         state<=49'd1<<1;
- begin invalid<=input_error; state<=input_error ? ST_48 : ST_29; end
+ begin invalid<=input_error || (rectangle && rectangle_invalid); state<=(input_error || (rectangle && rectangle_invalid)) ? ST_48 : ST_29; end
                     end
                     state[23]: begin
                         state<=49'd1<<23;
@@ -265,7 +278,7 @@ module geometry (
                     state[27]: begin
                         state<=49'd1<<27;
  begin
-                        if (area < 16) begin degenerate<=1; state <= ST_48; end
+                        if (area < 16 || (rectangle && rectangle_empty)) begin degenerate<=1; state <= ST_48; end
                         else begin
                             state <= ST_50;
                         end
@@ -273,7 +286,7 @@ module geometry (
                     end
                     state[28]: begin
                         state<=49'd1<<28;
- if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1; else begin
+ if(multiply_wait<3) multiply_wait<=multiply_wait+1'b1; else begin
                         store_word(5 + {edge_no, 1'b0}, {current_b, current_a});
                         tmp   <= product;
                         state <= ST_35;
@@ -375,7 +388,7 @@ module geometry (
                     state[40]: begin
                         state<=49'd1<<40;
  begin
-                        store_word(0, {max_y, min_y});
+                        store_word(0, {exclusive_max_y, min_y});
                         state <= ST_51;
                     end
                     end

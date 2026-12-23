@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Slug UART fixtures and a conservative offline scanline workload estimate."""
+from pathlib import Path
+import struct
+import numpy as np
+from slug_demo import Slug, BACKGROUND
+from vibe3d import *
+
+
+def budget_bound(records):
+    """Upper bound for the host-prepared edge estimates, including bin misses.
+
+    This is only an offline profiling aid; the FPGA's cycle-exact validator
+    remains authoritative. Preparation and fragment issue run concurrently;
+    spans preserve order and leave twelve clocks for shader depth writes.
+    """
+    sy=np.arange(480)*16+8
+    cost=np.full(480,15,dtype=np.int64)
+    # Clearing starts with the line request and overlaps bin/descriptor work.
+    # Include dispatch/counter handoff and the FPGA admission margin.
+    fragment_ready=np.full(480,RENDER_WIDTH//2+4,dtype=np.int64)
+    fetch_time=np.full(480,14,dtype=np.int64)
+    highest=np.full(480,-1,dtype=np.int64)
+    for index,record in enumerate(records):
+        x,y,*_=np.array([struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)]).T
+        if (x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0])<16: continue
+        first=(min(y)+7)//16; last=(max(y)-8)//16
+        if first>last: continue
+        binned=(np.arange(480)//8>=first//8)&(np.arange(480)//8<=last//8)
+        # Fetch scans candidate bits independently and has one buffered slot.
+        fetch_time+=binned*(index-highest-1)
+        highest[binned]=index
+        rect=bool(record[1]&2)
+        active=binned&(sy>=min(y))&(sy<max(y))
+        fetch_time+=6*(binned&~active)
+        lo=np.zeros(480,dtype=np.int64); hi=np.full(480,RENDER_WIDTH-1,dtype=np.int64)
+        if rect:
+            lo[:]=(x[0]+7)//16; hi[:]=(x[1]-9)//16; overhead=11
+        else:
+            overhead=np.full(480,12,dtype=np.int64)
+            for a,b in ((0,1),(1,2),(2,0)):
+                A=int(y[a]-y[b]); B=int(x[b]-x[a]); C=int(x[a]*y[b]-x[b]*y[a])
+                inclusive=y[b]<y[a] or (y[b]==y[a] and x[b]>x[a])
+                d=B*sy+C+A*8-(not inclusive)
+                if A>0: lo=np.maximum(lo,-(d//(A*16)))
+                elif A<0: hi=np.minimum(hi,d//(-A*16))
+                crossing=(sy>=y[a])!=(sy>=y[b])
+                overhead+=np.where(crossing,12,2)
+        span=np.maximum(0,hi-lo+1)
+        drawing=active & (span>0)
+        take=np.maximum(cost,fetch_time+27)+1
+        fetch_time=np.where(active,take+1,fetch_time)
+        dispatch=np.maximum(take+overhead,fragment_ready)
+        cost=np.where(drawing,dispatch+2,np.where(active,take+overhead-8,cost))
+        fragment_ready=np.where(drawing,dispatch+span+13,fragment_ready)
+    # Include end-of-fetch handoff, final drain and admission counter margin.
+    cost=np.maximum(np.maximum(cost,fragment_ready),fetch_time)+4
+    return int(max(cost))
+
+
+def main():
+    import serial_fixtures as reference
+    slug=Slug(); textures=slug.textures()
+    reference.TEXTURES=np.array([np.frombuffer(t,dtype='<u2') for t in textures])
+    commands=[]; staged=[]; sequence=20000
+    def command(op,payload=b'',status=0,capture='-'):
+        nonlocal sequence
+        if op==BEGIN_SCENE: staged.clear()
+        if op==DRAW_PREPARED and status==0:
+            staged.extend(payload[i:i+96] for i in range(0,len(payload),96))
+        if op==PRESENT and status in (0,6):
+            for bins in bin_packets(staged): command(WRITE_BINS,bins)
+        if op==DRAW_TRIANGLES:
+            for chunk,expected in reference.draw_payloads(payload,status): command(DRAW_PREPARED,chunk,expected,capture)
+            return
+        commands.append(f'{status} {encode_packet(op,sequence,payload).hex()} {capture}'); sequence+=1
+    command(GET_FEATURES)
+    for slot,data in enumerate(textures):
+        for offset in range(0,4096,126):
+            chunk=data[offset*2:min(offset+126,4096)*2]
+            command(WRITE_TEXTURE,struct.pack('<BHB',slot,offset,len(chunk)//2)+chunk)
+    poses=sorted(((budget_bound(pack_triangles(slug.triangles(i/20))),i/20) for i in range(720)),reverse=True)
+    worst=poses[0]
+    print(f'Conservative bound over 36 seconds / 720 poses: {worst[0]} clocks at {worst[1]:.2f}s')
+    selected=(0,worst[1],1.068,4.2,4.34)
+    selected=[(seconds,.65) for seconds in selected]
+    selected += [(seconds,.30) for seconds in (0,worst[1],4.2,4.34)]
+    for i,(seconds,scale) in enumerate(selected):
+        records=pack_triangles(slug.triangles(seconds,scale=scale))
+        command(BEGIN_SCENE,struct.pack('<H',BACKGROUND))
+        for start in range(0,len(records),5): command(DRAW_TRIANGLES,b''.join(records[start:start+5]))
+        capture=f'build/slug_{i}.rgb565'
+        reference.raster(records,BACKGROUND).astype('<u2').tofile(capture)
+        # Check admission as well as pixels; modified assets or settings can
+        # still exceed the budget even though the default sampled orbit fits.
+        command(PRESENT,status=6 if budget_bound(records)>=1800 else 0,capture=capture)
+        print(f'Fixture {i}: {seconds:.2f}s, {len(records)} primitives, bound {budget_bound(records)} clocks')
+    Path('build/slug.commands').write_text('\n'.join(commands)+'\n')
+    slug.preview('build/slug.png')
+
+if __name__=='__main__': main()

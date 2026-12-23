@@ -17,6 +17,10 @@ module units;
     divider #(.DIVISOR_WIDTH(17),.NUMERATOR_WIDTH(29)) d29(
         .clk(clk),.reset(reset),.start(start),.numerator(numerator),.denominator(denominator),
         .busy(),.done(),.quotient(quotient29),.remainder(remainder29));
+    wire signed [63:0] quotient_bound,remainder_bound;
+    divider #(.DIVISOR_WIDTH(17),.NUMERATOR_WIDTH(29),.QUOTIENT_BITS(10)) dbound(
+        .clk(clk),.reset(reset),.start(start),.numerator(numerator),.denominator(denominator),
+        .busy(),.done(),.quotient(quotient_bound),.remainder(remainder_bound));
     task automatic check_div(input signed [63:0] n,v);
         begin
             @(negedge clk); numerator=n; denominator=v; start=1;
@@ -24,7 +28,12 @@ module units;
             wait(done); #1;
             if(quotient!==n/v || remainder!==n%v) $fatal(1,"divider %d / %d",n,v);
             if(n>=-64'sh10000000 && n<=64'shfffffff && v>=-131071 && v<=131071)
-                if(quotient29!==n/v || remainder29!==n%v) $fatal(1,"29/17-bit divider %d / %d",n,v);
+                begin
+                    if(quotient29!==n/v || remainder29!==n%v) $fatal(1,"29/17-bit divider %d / %d",n,v);
+                    if(n/v>=1024 || n/v<=-1024) begin
+                        if(quotient_bound!==(n/v<0 ? -64'sd1024 : 64'sd1024)) $fatal(1,"bounded divider saturation");
+                    end else if(quotient_bound!==n/v || remainder_bound!==n%v) $fatal(1,"bounded divider exact result");
+                end
             if(n>=-64'sh80000000 && n<=64'sh7fffffff && v>=-64'sh80000000 && v<=64'sh7fffffff)
                 if(quotient32!==n/v || remainder32!==n%v) $fatal(1,"32-bit divider %d / %d",n,v);
             if(n>=-64'sh10000000000000 && n<=64'shfffffffffffff && v>=-64'sh80000000 && v<=64'sh7fffffff)
@@ -45,7 +54,7 @@ module units;
     fragments f(.*);
     integer writes=0;
     always @(posedge clk) if(write_valid) begin
-        if(write_x>=720 || ^write_color===1'bx) $fatal(1,"invalid shader write");
+        if(write_x>=256 || ^write_color===1'bx) $fatal(1,"invalid shader write");
         // Powers of two make u=1/2, v=1/4 exactly representable. Midpoint
         // reciprocal lookup samples just below texel (32,16), at (31,15).
         if(write_x>=202 && write_x<218 && write_color!==16'h320c)
@@ -102,6 +111,10 @@ module units;
             if(denominator==0) denominator=1;
             check_div(numerator,denominator);
         end
+        for(n=1022;n<=1025;n=n+1) begin
+            check_div(n*12345+17,12345); check_div(-n*12345-17,12345);
+            check_div(n*12345+17,-12345); check_div(-n*12345-17,-12345);
+        end
         check_div(100,3); check_div(-100,3); check_div(100,-3); check_div(-100,-3);
         check_div(-64'sh8000000000000000,1); check_div(64'sh7fffffffffffffff,17);
         check_div(17,-64'sh8000000000000000);
@@ -121,7 +134,7 @@ module units;
             if(denominator==0) denominator=1;
             check_div(numerator,denominator);
         end
-        for(n=0;n<720;n=n+2) begin @(negedge clk); clear=1; clear_x=n; end
+        for(n=0;n<256;n=n+2) begin @(negedge clk); clear=1; clear_x=n; end
         @(negedge clk); clear=0;
         fragment(50000,20); fragment(40000,20); fragment(60000,20); fragment(60000,20);
         if(writes!=2) $fatal(1,"near/far/equal depth %d writes",writes);
@@ -143,6 +156,21 @@ module units;
         if(writes!=39) $fatal(1,"paired even/odd depth clear");
         for(n=2;n<18;n=n+1) fragment(1<<n,200+n);
         if(writes!=55) $fatal(1,"normalization stream");
+        // A keyed hole may not occlude a later, more distant fragment.
+        @(negedge clk); texture_write=1; texture_address=14'd991; texture_data=0;
+        @(negedge clk); texture_write=0; face=4;
+        fragment(60000,220);
+        if(writes!=55) $fatal(1,"transparent texel wrote color/depth");
+        face=1; fragment(40000,220);
+        if(writes!=56) $fatal(1,"transparent texel occluded background");
+        face=0; fragment(50000,220);
+        if(writes!=57 || write_color!==0) $fatal(1,"opaque black was discarded");
+        face=1; fragment(45000,220);
+        if(writes!=57) $fatal(1,"opaque black did not write depth");
+        // Nonzero keyed texels must still write and occlude.
+        face=5; fragment(60000,221); face=0; fragment(40000,221);
+        if(writes!=58) $fatal(1,"keyed nonzero texel failed depth test");
+        face=0;
         for(k=0;k<4;k=k+1) check_tmds(0,0,k);
         for(k=0;k<4;k=k+1) for(n=0;n<256;n=n+1) check_tmds(n,1,0);
         check_tmds(0,0,0);
