@@ -16,9 +16,14 @@ def main():
     p.add_argument('--scale',type=float,default=DEFAULT_SCALE)
     p.add_argument('--eye-lighting',action=argparse.BooleanOptionalAction,default=True)
     p.add_argument('--eye-light-hz',type=float,default=30.)
+    p.add_argument('--floor-scale',type=float,default=1.)
+    p.add_argument('--fog',action=argparse.BooleanOptionalAction,default=False)
+    p.add_argument('--fog-near',type=float,default=24.);p.add_argument('--fog-far',type=float,default=64.)
     args=p.parse_args()
     if args.frames<2 or args.fps<=0 or not 0<args.scale<=1.5: p.error('need at least two frames, positive fps and scale in (0,1.5]')
-    slug=Slug(eye_lighting=args.eye_lighting);base=None;stream=[];legacy=[];prepare=[];rows=[];sequence=0
+    try: slug=Slug(eye_lighting=args.eye_lighting,floor_scale=args.floor_scale,fog=Fog(args.fog_near,args.fog_far) if args.fog else None)
+    except ValueError as error: p.error(str(error))
+    base=None;stream=[];legacy=[];prepare=[];rows=[];sequence=0
     class PalettePort:
         frame_bytes=0
         def upload_palette(self,start,colors):
@@ -45,6 +50,7 @@ def main():
     def summary(xs):
         return f'mean {statistics.mean(xs):.2f}, p95 {sorted(xs)[int(.95*(len(xs)-1))]:.2f}, max {max(xs):.2f}'
     print(f'{args.frames} frames at {args.fps:g} FPS; full width {RENDER_WIDTH}, body LOD 44, scale {args.scale:g}, Gouraud, wrapped grass')
+    print(f'Floor scale {args.floor_scale:g}; black fog '+(f'{args.fog_near:g}..{args.fog_far:g}' if args.fog else 'off'))
     print('Stream request bytes:',summary(stream))
     print('Legacy request bytes:',summary(legacy))
     print('Stream request wire ms:',summary([b*10000/BAUD for b in stream]))

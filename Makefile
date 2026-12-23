@@ -53,6 +53,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lightin
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_fog.py > build/fog_test.log 2>&1
 	$(PYTHON) sim/test_startup_probe.py > build/startup_probe_test.log 2>&1
 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
 	$(PYTHON) sim/test_stream.py > build/stream_host_test.log 2>&1
@@ -88,6 +89,11 @@ startup: build/startup_obj/Vstartup
 cutoff: build/serial_obj/Vserial_harness
 	$(PYTHON) tools/cutoff_fixtures.py
 	for phase in {0..14}; do build/serial_obj/Vserial_harness $$phase build/cutoff/scene.commands; done | tee build/cutoff/phases.log
+
+.PHONY: fog
+fog: build/serial_obj/Vserial_harness
+	$(PYTHON) tools/fog_fixtures.py
+	build/serial_obj/Vserial_harness 1 build/fog/scene.commands --profile | tee build/fog/rtl-test.log
 
 .PHONY: stream
 build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/eye_lighting.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) build/render-config | build

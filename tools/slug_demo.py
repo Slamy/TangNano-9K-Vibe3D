@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import time
 import numpy as np
-from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, face_light, Triangle, Vertex, PreparedScene, prepare_scene
+from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
 from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 from eye_lighting import SphereEyes, EyePaletteUpdates
@@ -38,10 +38,13 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True,floor_scale=1.):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True,floor_scale=1.,fog=None):
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
         self.lighting=lighting
+        if fog is not None and not isinstance(fog,Fog): raise ValueError('fog must be a Fog configuration')
+        self.fog=fog
+        self.background=0 if fog is not None else BACKGROUND
         if shading not in ("flat","gouraud"): raise ValueError("shading must be flat or gouraud")
         self.shading=shading
         if not math.isfinite(floor_repeat) or floor_repeat<0: raise ValueError('floor repeat must be finite and nonnegative')
@@ -238,7 +241,7 @@ class Slug:
                 # Solid black is opaque: it needs no color key or texture mask.
                 emit(pp[list(face)],[(0,0)]*3,None,color=0,cache_key=('pupil',side,appendage_lod,tuple(face)))
         if len(triangles)>64: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
-        return triangles
+        return self.fog.apply(triangles) if self.fog is not None else triangles
 
     def atlas(self,seconds=0.):
         return self.eyes.atlas(self.eye_palette(seconds)) if self.eyes is not None else self._original_atlas
@@ -248,7 +251,7 @@ class Slug:
         from vibe3d import pack_triangles
         reference.ATLAS=decode_atlas(*self.atlas(seconds))
         from PIL import Image
-        pixels=reference.raster(pack_triangles(self.triangles(seconds,lod,scale)),BACKGROUND)
+        pixels=reference.raster(pack_triangles(self.triangles(seconds,lod,scale)),self.background)
         rgb=np.stack((((pixels>>11)&31)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=2).astype('uint8')
         Path(path).parent.mkdir(parents=True,exist_ok=True)
         Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
@@ -271,7 +274,7 @@ def prepare_frame(slug, seconds, lod, scale, base=None, generation=None):
     triangles=slug.triangles(seconds,lod,scale)
     eye_palette=slug.eye_palette(seconds)
     geometry_ms=(time.perf_counter()-started)*1000
-    scene=prepare_scene(triangles,BACKGROUND)
+    scene=prepare_scene(triangles,slug.background)
     transfer=None; patch_ms=0.
     if generation is not None:
         from frame_codec import prepare_transfer
@@ -349,6 +352,9 @@ def main(argv=None):
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
     parser.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='scene size; default .60 leaves scanline headroom'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
+    parser.add_argument('--fog',action=argparse.BooleanOptionalAction,default=False,help='fade distant surfaces toward black using existing shading hardware')
+    parser.add_argument('--fog-near',type=float,default=24.,help='camera depth at which fog begins (default 24)')
+    parser.add_argument('--fog-far',type=float,default=64.,help='camera depth at which fog reaches black (default 64)')
     parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions per original 18-unit floor width; 0 disables wrapping (default 4)')
     parser.add_argument('--floor-scale',type=float,default=1.,help='ground width multiplier; 4 gives a 72-unit floor (default 1)')
     parser.add_argument('--shading',choices=('flat','gouraud'),default='gouraud',help='body shading; default smooth vertex lighting')
@@ -370,7 +376,8 @@ def main(argv=None):
     if args.profile_csv: args.profile=True
     if not math.isfinite(args.eye_light_hz) or args.eye_light_hz<0: parser.error('eye light update rate must be finite and nonnegative')
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting,floor_scale=args.floor_scale)
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting,floor_scale=args.floor_scale,
+                  fog=Fog(args.fog_near,args.fog_far) if args.fog else None)
     except ValueError as error:
         parser.error(str(error))
     slug.appendage_lod=args.appendage_lod
@@ -386,8 +393,8 @@ def main(argv=None):
             profile_csv.writeheader()
         if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS):
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
-        if slug.lighting and slug.shading=='gouraud' and not client.get_features()&FEATURE_GOURAUD:
-            raise RuntimeError('Gouraud shading requires the new FPGA bitstream; rebuild/program or use --shading flat')
+        if ((slug.lighting and slug.shading=='gouraud') or slug.fog is not None) and not client.get_features()&FEATURE_GOURAUD:
+            raise RuntimeError('Fog and Gouraud shading require the Gouraud-capable FPGA bitstream; rebuild/program or disable fog and use --shading flat')
         if slug.floor_repeat and not client.get_features()&FEATURE_WRAP:
             raise RuntimeError('UV wrapping requires the new FPGA bitstream; rebuild/program or use --floor-repeat 0')
         print('Connected:',client.capabilities,'transport:',client.transport_name)

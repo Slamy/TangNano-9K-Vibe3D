@@ -50,6 +50,18 @@ python3 tools/probe_startup.py --port /dev/ttyUSB1 --initialize-format
 
 ## PS1Slug showcase
 
+Black distance fog is optional and uses the existing brightness/Gouraud hardware:
+
+```sh
+python3 tools/slug_demo.py --port /dev/ttyUSB1 --fog --floor-scale 4
+```
+
+`--fog-near 24 --fog-far 64` sets the default clear and fully fogged camera depths in scene units. Visibility falls linearly with inverse depth between those distances. `--no-fog` restores the usual scene; fog is off by default. Fog multiplies the existing lighting and also works with `--no-lighting`, flat-shaded bodies, solid materials and the eye rectangles. The clear colour becomes black so distant ground blends into the background.
+
+This is vertex fog: the host evaluates visibility at the clipped vertices and the FPGA interpolates the combined brightness. Large triangles approximate the near/far transitions rather than evaluating an exact per-pixel distance law. It adds no geometry, descriptor bytes, UART commands, FPGA resources or shader stages. Colour-key transparency is still tested before shading, so a fogged opaque texel that becomes black continues to write depth. The current Gouraud-capable bitstream works unchanged.
+
+[Large-ground fog preview](build/fog/slug.png). `make fog` compares fogged slug views and mixed materials pixel-for-pixel against the RTL; `make host` includes fog range, lighting, opacity and workload checks.
+
 The converted artwork from your PS1Slug project is included in `assets/slug`; the original checkout is not needed to run it. Rebuild and program the FPGA for the new sprite and transparency support, then run:
 
 ```sh

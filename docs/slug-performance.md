@@ -159,3 +159,20 @@ The placed cutoff build uses 6,877/8,640 logic cells, 5,761/6,693 registers,
 and pulse-width checks pass. The fill-bound and preparation-bound RTL tests
 finish no later than 1,974 clocks, including shader drain. These are simulation
 and placed-build results; display acceptance still requires programming the board.
+
+## Black vertex fog
+
+`--fog` combines host-calculated visibility with the existing lighting values.
+Defaults are `--fog-near 24 --fog-far 64`. Fog changes neither descriptor size
+nor the number of primitives, and it needs no new bitstream or extra commands.
+The sampled large-floor poses have identical conservative raster workload
+estimates with fog enabled and disabled. The nominal-UART RTL run compares
+four fogged slug views plus a mixed-material reference, covering 5,760 lines
+with a maximum of 1,813 clocks and no deadline faults.
+
+The 1,800-frame default-floor offline orbit averaged 2,382.14 request bytes
+with fog versus 2,373.30 without fog, including 30 Hz eye-palette updates.
+The lossless patch contains different lighting values, explaining the extra
+8.84 bytes/frame (about 0.03 ms of UART wire time). Preparation plus patch
+averaged 5.14 ms with fog and 4.92 ms without in these runs; these are host
+measurements, not board update-rate measurements.

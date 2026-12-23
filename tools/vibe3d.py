@@ -2,7 +2,7 @@
 """Vibe3D UART protocol and projected-triangle client. No serial dependency at import."""
 from __future__ import annotations
 import binascii
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import math
 import struct
 import time
@@ -110,6 +110,57 @@ class Triangle:
     gouraud: bool = False
     wrap: tuple[int, int, int, int] | None = None
     cache_key: object = None
+
+
+@dataclass(frozen=True)
+class Fog:
+    """Black vertex fog, linear in inverse camera depth between near and far.
+
+    Visibility multiplies existing lighting. Triangles use Gouraud interpolation;
+    constant-depth rectangles retain their single-descriptor fast path.
+    """
+    near: float = 24.
+    far: float = 64.
+    _inverse_far: float = field(init=False,repr=False)
+    _scale: float = field(init=False,repr=False)
+
+    def __post_init__(self):
+        if not (math.isfinite(self.near) and math.isfinite(self.far) and 0<self.near<self.far):
+            raise ValueError('fog needs finite distances with 0 < near < far')
+        inverse_far=1/self.far
+        distance=1/self.near-inverse_far
+        scale=1/distance if distance else float('inf')
+        if not (math.isfinite(distance) and math.isfinite(scale) and scale>0):
+            raise ValueError('fog distances exceed floating-point range')
+        object.__setattr__(self,'_inverse_far',inverse_far)
+        object.__setattr__(self,'_scale',scale)
+
+    def visibility(self,inverse_z):
+        if not math.isfinite(inverse_z) or inverse_z<=0:
+            raise ValueError('fog needs finite positive inverse depth')
+        return min(1.,max(0.,(inverse_z-self._inverse_far)*self._scale))
+
+    def apply(self,triangles):
+        result=[]
+        for triangle in triangles:
+            if not math.isfinite(triangle.light) or not 0<=triangle.light<=1:
+                raise ValueError('light must be finite in [0,1]')
+            if triangle.gouraud:
+                if triangle.rectangle: raise ValueError('Gouraud rectangles are unsupported')
+                if any(not math.isfinite(v.light) or not 0<=v.light<=1 for v in triangle.vertices):
+                    raise ValueError('vertex light must be finite in [0,1]')
+            factors=tuple(self.visibility(v.inv_z) for v in triangle.vertices)
+            if min(factors)==1 or (triangle.texture is None and triangle.color==0):
+                result.append(triangle)
+            elif min(factors)==max(factors):
+                result.append(replace(triangle,light=triangle.light*factors[0]))
+            elif triangle.rectangle:
+                raise ValueError('fog rectangles need constant depth')
+            else:
+                vertices=tuple(replace(v,light=(v.light if triangle.gouraud else 1.)*factor)
+                               for v,factor in zip(triangle.vertices,factors))
+                result.append(replace(triangle,vertices=vertices,gouraud=True))
+        return result
 
 
 def face_light(points, light_direction=(-.4,.7,-1.), ambient=.2, diffuse=.8, two_sided=False):
@@ -406,9 +457,10 @@ class PreparedScene:
     cache_keys: tuple = ()
 
 
-def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedScene:
+def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | None = None) -> PreparedScene:
     """CPU-only work: safe to run on a worker while the serial owner waits."""
     started=time.perf_counter()
+    if fog is not None: triangles=fog.apply(triangles)
     records=prepare_records(pack_triangles(triangles))
     struct.pack('<H',background)  # Reject bad backgrounds before any command.
     features=FEATURE_PREPARED | FEATURE_ATLAS
@@ -601,8 +653,8 @@ class Client:
                 self._features = struct.unpack_from('<H', result, 1)[0]
         return self._features
 
-    def present(self, triangles: list[Triangle], background: int = 0) -> dict:
-        return self.present_prepared(prepare_scene(triangles,background))
+    def present(self, triangles: list[Triangle], background: int = 0, fog: Fog | None = None) -> dict:
+        return self.present_prepared(prepare_scene(triangles,background,fog))
 
     def present_prepared(self, scene: PreparedScene, transfer=None) -> dict:
         if scene.features and self.get_features() & scene.features != scene.features:
