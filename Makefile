@@ -14,7 +14,7 @@ ASSETS = assets/atlas.hex assets/palette.hex $(addprefix assets/atlas_,$(addsuff
 VFLAGS = --assert -Wno-WIDTH
 
 
-.PHONY: all assets test units serializer hdmi render reference video lint synth gowin program clean host serial precision slug slug-host slug-assets edge-walker
+.PHONY: all assets test units serializer hdmi render reference video lint synth gowin program clean host serial precision slug slug-host slug-assets edge-walker terrain terrain-host
 all: test
 assets: $(ASSETS)
 $(ASSETS) &: tools/gen_assets.py tools/atlas.py
@@ -53,6 +53,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lightin
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_terrain.py > build/terrain_host_test.log 2>&1
 	$(PYTHON) sim/test_fog.py > build/fog_test.log 2>&1
 	$(PYTHON) sim/test_startup_probe.py > build/startup_probe_test.log 2>&1
 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
@@ -131,3 +132,9 @@ profile-pipeline: build/serial_obj/Vserial_harness
 eyes: build/serial_obj/Vserial_harness
 	$(PYTHON) tools/eye_fixtures.py
 	build/serial_obj/Vserial_harness 1 build/eyes/scene.commands --profile | tee build/eyes/rtl-test.log
+
+terrain-host: | build
+	$(PYTHON) sim/test_terrain.py 2>&1 | tee build/terrain_host_test.log
+terrain: terrain-host build/serial_obj/Vserial_harness
+	$(PYTHON) tools/terrain_fixtures.py
+	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/terrain/scene.commands --profile --max-cycles=1800; done | tee build/terrain/rtl-test.log

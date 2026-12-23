@@ -27,6 +27,16 @@ python3 tools/serial_demo.py --port /dev/ttyUSB1 --texture first.png --texture s
 
 The cube demo packs up to three 64×64 images into atlas regions and quantizes their shared palette on the host. The demo prints actual scene updates per second and rendering cost. Animation uses elapsed time. **HDMI refresh remains 60 Hz; scene update rate depends on serial bandwidth, triangle count, validation and USB latency.** At 8N1, 3 Mbaud carries at most 300,000 bytes/s before protocol overhead; 64 prepared triangles require 6,144 descriptor bytes plus 484 bytes for bin uploads. With legacy transport, a 44-primitive scene carries about 4.7 KB of descriptors and bins, taking at least 15.7 ms on the wire at 3 Mbaud, versus 47 ms at 1 Mbaud; command acknowledgements, descriptor upload, validation and vertical-blank waiting add to that. The most recently accepted scene is redrawn between updates. The new streaming transport reduces this traffic with lossless patches and one acknowledgement per frame; `Client` selects it automatically when the FPGA advertises feature bit 7.
 
+The **64-primitive terrain showcase** uses every descriptor for an animated landscape with shared-vertex Gouraud lighting, a sweeping light and procedural height colours. It runs on the existing Gouraud-capable bitstream, with no FPGA changes:
+
+```sh
+python3 tools/terrain_demo.py --port /dev/ttyUSB1 --profile
+python3 tools/terrain_demo.py --port /dev/ttyUSB1 --solid
+python3 tools/terrain_demo.py --preview build/terrain/gouraud.png
+```
+
+Use `--shading flat` to compare face lighting, or `--benchmark` for a complete offline animation-loop profile. See [the terrain demo](docs/terrain-demo.md) for validation and performance details.
+
 `make gowin` uses Gowin EDA at `/opt/GOWIN/IDE` and a working license. Override the installation with `GOWIN_HOME=/path/to/IDE`. The wrapper forces Qt's `offscreen` mode, selects Gowin's Qt plugins/libraries and preloads system FreeType on this Linux installation. You can also open `vibe3d.gprj` in Gowin EDA. The generated bitstream is `impl/pnr/vibe3d.fs`; `make program` loads it into SRAM with openFPGALoader. Programming is separate from building.
 
 LED 0 indicates renderer readiness, LED 1 is a latched render/deadline fault, and LED 2 is a heartbeat. The button on pin 4 resets the design and clears serial/scene state. Texture RAM contents survive a button reset; power-up/programming initializes diagnostic textures. The reset controller explicitly holds the core in reset for approximately 9.6 µs after both PLLs are stable, then releases reset independently on each clock domain. Power-on does not require a button press or a PLL-unlock transition. Lock loss reasserts reset even when a derived clock stops.

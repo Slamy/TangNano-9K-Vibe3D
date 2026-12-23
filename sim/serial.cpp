@@ -44,7 +44,15 @@ int main(int argc,char** argv) {
     unsigned worst=0;
     uint64_t overlap_cycles=0, fetch_overlap=0, triple_overlap=0;
     uint64_t state_counts[32]={};
-    bool profile_commands=argc>3 && std::string(argv[3])=="--profile";
+    bool profile_commands=false;
+    unsigned cycle_limit=1980;
+    for(int i=3;i<argc;i++) {
+        std::string arg=argv[i];
+        if(arg=="--profile") profile_commands=true;
+        else if(arg.rfind("--max-cycles=",0)==0) cycle_limit=std::stoul(arg.substr(13));
+        else throw std::runtime_error("unknown harness option: "+arg);
+    }
+    require(cycle_limit>0 && cycle_limit<=1980,"invalid cycle limit");
     bool profile_active=false,old_request_ready=false;
     uint64_t request_tick=0,validation_tick=0,wait_tick=0,commit_tick=0,reply_tick=0;
     uint64_t previous_stream_commit=0;
@@ -72,7 +80,7 @@ int main(int argc,char** argv) {
             for(unsigned i=0;i<32;i++) if(dut.command_state & (1u<<i)) state_counts[i]++;
             if(!allow_fault) require(!dut.deadline_error,"unexpected video deadline fault");
             if(dut.render_done && dut.generation) {
-                require(dut.actual_cycles<1980,"scanline did not finish before handoff reserve");
+                require(dut.actual_cycles<cycle_limit,"scanline exceeded test cycle limit");
                 worst=std::max(worst,unsigned(dut.actual_cycles)); checked_lines++;
             }
             if(rx_phase<0) { if(!dut.uart_tx) { rx_phase=0; rx_count=UART_BIT_CLOCKS/2; rx_shift=0; } }
