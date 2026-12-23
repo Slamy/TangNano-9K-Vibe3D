@@ -8,9 +8,9 @@ import math
 from pathlib import Path
 import time
 import numpy as np
-from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, face_light, Triangle, Vertex, PreparedScene, prepare_scene
+from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, face_light, Triangle, Vertex, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
-from atlas import uv as atlas_uv, decode as decode_atlas
+from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
@@ -32,12 +32,14 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud"):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.):
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
         self.lighting=lighting
         if shading not in ("flat","gouraud"): raise ValueError("shading must be flat or gouraud")
         self.shading=shading
+        if not math.isfinite(floor_repeat) or floor_repeat<0: raise ValueError('floor repeat must be finite and nonnegative')
+        self.floor_repeat=floor_repeat
         self.light_direction=tuple(light_direction)
         self.ambient,self.diffuse=ambient,diffuse
         # Validate even when lighting is disabled; configuration errors should
@@ -92,7 +94,7 @@ class Slug:
         def camera(points):
             relative=np.array(points)*deform-center
             return np.column_stack((relative@right,relative@up,distance-relative@toward))
-        def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.,vertex_lights=None):
+        def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.,vertex_lights=None,wrap=None):
             p=camera(points)
             if cull:
                 a,b=p[1]-p[0],p[2]-p[0]
@@ -104,11 +106,12 @@ class Slug:
                 if polygon: polygon=clip_polygon(polygon,d)
             for i in range(1,len(polygon)-1):
                 vertices=tuple(Vertex(x,y,q,uq/q,vq/q,gain) for x,y,q,uq,vq,gain in (polygon[0],polygon[i],polygon[i+1]))
-                triangles.append(Triangle(vertices,texture,key,color=color,light=light,gouraud=vertex_lights is not None))
+                triangles.append(Triangle(vertices,texture,key,color=color,light=light,gouraud=vertex_lights is not None,wrap=wrap))
         ground=np.array([[-14,-9,0],[4,-9,0],[4,9,0],[-14,9,0]],dtype=float)/deform
-        ground_uv=[atlas_uv(u,v,32,128,64,16) for u,v in ((0,0),(1,0),(1,1),(0,1))]
+        ground_uv=[(u*self.floor_repeat,v*self.floor_repeat) if self.floor_repeat else atlas_uv(u,v,*GRASS_RECT)
+                   for u,v in ((0,0),(1,0),(1,1),(0,1))]
         for face in ((0,1,2),(0,2,3)):
-            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform))
+            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform),wrap=GRASS_RECT if self.floor_repeat else None)
         _,_,faces,uvs=self.meshes[str(lod)]
         uvs=np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in uvs])
         positions=self.body_positions(seconds,lod)
@@ -250,6 +253,7 @@ def main(argv=None):
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
     parser.add_argument('--scale',type=float,default=.65,help='scene size; default .65 preserves the full-size orbit'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
+    parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions across each floor axis; 0 disables wrapping (default 4)')
     parser.add_argument('--shading',choices=('flat','gouraud'),default='gouraud',help='body shading; default smooth vertex lighting')
     parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='ambient/diffuse lighting on body and ground (default on)')
     parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='world-space direction toward the light; +X head, +Z up')
@@ -260,7 +264,7 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if args.fps<=0 or not 0<args.scale<=1.5 or args.duration<0: parser.error('require positive fps, scale in (0,1.5], duration >=0')
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading)
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat)
     except ValueError as error:
         parser.error(str(error))
     slug.appendage_lod=args.appendage_lod
@@ -271,6 +275,8 @@ def main(argv=None):
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
         if slug.lighting and slug.shading=='gouraud' and not client.get_features()&FEATURE_GOURAUD:
             raise RuntimeError('Gouraud shading requires the new FPGA bitstream; rebuild/program or use --shading flat')
+        if slug.floor_repeat and not client.get_features()&FEATURE_WRAP:
+            raise RuntimeError('UV wrapping requires the new FPGA bitstream; rebuild/program or use --floor-repeat 0')
         print('Connected:',client.capabilities)
         client.upload_atlas(*slug.atlas())
         start=last=time.monotonic(); frames=0; lod=args.lod; scale=args.scale

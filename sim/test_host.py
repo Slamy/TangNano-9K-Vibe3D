@@ -238,6 +238,40 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(GouraudRangeError,'Gouraud gradient'):
             prepare_record(invalid)
 
+    def test_wrapped_uvs_and_compact_descriptors(self):
+        vertices=(Vertex(10,20,.2,-.25,-1.25,.25),Vertex(110,20,.12,4.75,-1.25,1),Vertex(10,120,.18,-.25,2.75,.75))
+        for region in ((32,128,32,32),(1,159,1,1),(64,0,64,128),(0,0,128,128)):
+            x,y,w,h=region
+            code=x|(y<<7)|((7-int(math.log2(w)))<<15)|((7-int(math.log2(h)))<<18)
+            for gouraud in (False,True):
+                tri=Triangle(vertices,wrap=region,gouraud=gouraud,light=.5)
+                raw=pack_triangles([tri])[0]; desc=prepare_record(raw); words=struct.unpack('<24I',desc)
+                self.assertEqual(len(desc),96)
+                self.assertTrue(words[1]>>31)
+                decoded=words[0]>>29
+                for edge in range(3):
+                    decoded|=(words[6+2*edge]>>29)<<(3+3*edge)
+                    decoded|=((words[5+2*edge]>>14)&3)<<(12+2*edge)
+                    decoded|=(words[5+2*edge]>>31)<<(18+edge)
+                self.assertEqual(decoded,code)
+                points=[struct.unpack_from('<hhIII',raw,2+16*i) for i in range(3)]
+                self.assertTrue(any(u>(q&262143) for px,py,q,u,v in points))
+                for edge,(a,b) in enumerate(((0,1),(1,2),(2,0))):
+                    sign=lambda v,n:v-(1<<n) if v&(1<<(n-1)) else v
+                    self.assertEqual(sign(words[5+2*edge]&16383,14),points[a][1]-points[b][1])
+                    self.assertEqual(sign((words[5+2*edge]>>16)&32767,15),points[b][0]-points[a][0])
+                moved=tuple(Vertex(v.x,v.y,v.inv_z,v.u+8,v.v-7,v.light) for v in vertices)
+                self.assertEqual(raw,pack_triangles([Triangle(moved,wrap=region,gouraud=gouraud,light=.5)])[0])
+                masks=struct.unpack('<240H',prepare_bins([desc]))
+                for band in range(60): self.assertEqual(bool(masks[band*4]&1),2<=band<=14)
+                self.assertTrue(prepare_scene([tri]).features&FEATURE_WRAP)
+                client=Client.__new__(Client); client._features=63
+                client.command=lambda *args: self.fail('wrap feature must be checked before upload')
+                with self.assertRaises(RuntimeError): client.present([tri])
+        for region in ((33,128,32,32),(0,128,64,64),(0,160,1,1),(0,0,48,32),(0,0,0,32),(0,0,32)):
+            with self.assertRaises(ValueError): pack_triangles([Triangle(vertices,wrap=region)])
+        with self.assertRaises(ValueError): pack_triangles([Triangle(vertices,None,wrap=(0,0,32,32))])
+
     def test_indexed_atlas_upload(self):
         indices=bytes(range(256))*80
         palette=struct.pack('<256H',*range(256))

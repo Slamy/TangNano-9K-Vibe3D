@@ -85,7 +85,17 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     reg [4:0] word_index;
     reg [1:0] texture_id;
     reg [17:0] prepared_q;
-    reg prepared_extra;
+    reg prepared_extra,prepared_wrap;
+    reg [20:0] prepared_region;
+    reg wrap_invalid;
+    wire [6:0] wrap_mask_u=7'd127 >> prepared_region[17:15];
+    wire [6:0] wrap_mask_v=7'd127 >> prepared_region[20:18];
+    wire signed [15:0] checked_a={{2{word_buffer[13]}},word_buffer[13:0]};
+    wire signed [15:0] checked_b={word_buffer[30],word_buffer[30:16]};
+    wire signed [31:0] checked_c={{3{word_buffer[28]}},word_buffer[28:0]};
+    always @(posedge clk) wrap_invalid<= (|(prepared_region[6:0]&wrap_mask_u)) ||
+        (|(prepared_region[13:7]&wrap_mask_v)) ||
+        (prepared_region[14] && ((|prepared_region[13:12]) || prepared_region[20:18]<2));
     reg check_start;
     reg [8:0] check_y;
     wire check_done, check_busy;
@@ -168,16 +178,17 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     reg [6:0] descriptor_errors;
     wire descriptor_invalid=|descriptor_errors;
     always @(posedge clk) begin
-        descriptor_errors[0] <= word_index==0 && (word_buffer[15:0]>7680 || word_buffer[31:16]>7680);
-        descriptor_errors[1] <= word_index==1 && (word_buffer[13:0]>RENDER_WIDTH*16 || word_buffer[28:16]>7680 || word_buffer[31]);
+        descriptor_errors[0] <= word_index==0 && (word_buffer[15:0]>7680 || word_buffer[28:16]>7680);
+        descriptor_errors[1] <= word_index==1 && (word_buffer[13:0]>RENDER_WIDTH*16 || word_buffer[28:16]>7680 || (!word_buffer[31] && (|prepared_region[2:0])));
         descriptor_errors[2] <= word_index==2 && (word_buffer[17:0]<4);
-        descriptor_errors[3] <= (word_index==3 || word_index==4) && word_buffer[17:0]>prepared_q;
+        descriptor_errors[3] <= (word_index==3 || word_index==4) && !prepared_wrap && word_buffer[17:0]>prepared_q;
         descriptor_errors[4] <= (word_index==5 || word_index==7 || word_index==9) &&
-                         ($signed(word_buffer[15:0])>7680 || $signed(word_buffer[15:0])< -7680 ||
-                          $signed(word_buffer[31:16])>RENDER_WIDTH*16 || $signed(word_buffer[31:16])< -RENDER_WIDTH*16);
+                         (checked_a>7680 || checked_a< -7680 || checked_b>RENDER_WIDTH*16 || checked_b< -RENDER_WIDTH*16 ||
+                          (!prepared_wrap && (word_buffer[15:14]!={2{word_buffer[13]}} || word_buffer[31]!=word_buffer[30])));
         descriptor_errors[5] <= (word_index==6 || word_index==8 || word_index==10) &&
-                         ($signed(word_buffer)>134217728 || $signed(word_buffer)< -134217728);
-        descriptor_errors[6] <= word_index==17 && (((word_buffer[1]==word_buffer[0]) && (word_buffer[31:24]>128 || prepared_extra)) ||
+                         (checked_c>134217728 || checked_c< -134217728 ||
+                          (!prepared_wrap && word_buffer[31:29]!={3{word_buffer[28]}}));
+        descriptor_errors[6] <= word_index==17 && ((prepared_wrap && (word_buffer[1] || wrap_invalid)) || ((word_buffer[1]==word_buffer[0]) && (word_buffer[31:24]>128 || prepared_extra)) ||
                          ((word_buffer[1]!=word_buffer[0]) && word_buffer[3]) || (word_buffer[3] && (word_buffer[13:4]>=RENDER_WIDTH || word_buffer[23:14]>=RENDER_WIDTH ||
                                            word_buffer[13:4]>word_buffer[23:14])));
     end
@@ -260,7 +271,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                         4: begin
                             reply_data[23:8]<=predicted_max; reply_data[39:24]<={7'd0,busiest_line}; reply_length<=5;
                         end
-                        5: begin reply_data[23:8]<=16'd63; reply_length<=3; end
+                        5: begin reply_data[23:8]<=16'd127; reply_length<=3; end
                         default: reply_length<=1;
                     endcase
                     state<=REPLY_LAUNCH;
@@ -369,6 +380,17 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                         poisoned<=1; respond(5);
                     end else begin
                         upload_data<=word_buffer; upload_word<=word_index; upload_write<=1;
+                        if(word_index==0) prepared_region[2:0]<=word_buffer[31:29];
+                        if(word_index==1) prepared_wrap<=word_buffer[31];
+                        case(word_index)
+                            5: begin prepared_region[13:12]<=word_buffer[15:14]; prepared_region[18]<=word_buffer[31]; end
+                            6: prepared_region[5:3]<=word_buffer[31:29];
+                            7: begin prepared_region[15:14]<=word_buffer[15:14]; prepared_region[19]<=word_buffer[31]; end
+                            8: prepared_region[8:6]<=word_buffer[31:29];
+                            9: begin prepared_region[17:16]<=word_buffer[15:14]; prepared_region[20]<=word_buffer[31]; end
+                            10: prepared_region[11:9]<=word_buffer[31:29];
+                            default: begin end
+                        endcase
                         if(word_index==1) prepared_extra<=|{word_buffer[30:29],word_buffer[15:14]};
                         if(word_index>=2 && word_index<=4) prepared_extra<=prepared_extra || (|word_buffer[31:18]);
                         if(word_index==2) prepared_q<=word_buffer[17:0];

@@ -18,6 +18,7 @@ FEATURE_PREPARED = 4
 FEATURE_MATERIAL = 8
 FEATURE_ATLAS = 16
 FEATURE_GOURAUD = 32
+FEATURE_WRAP = 64
 DRAW_PREPARED = 0x14
 WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
@@ -110,6 +111,7 @@ class Triangle:
     color: int = 0xffff
     light: float = 1.
     gouraud: bool = False
+    wrap: tuple[int, int, int, int] | None = None
 
 
 def face_light(points, light_direction=(-.4,.7,-1.), ambient=.2, diffuse=.8, two_sided=False):
@@ -153,6 +155,21 @@ def _gouraud_plane(points, gains):
     return origin,gradients
 
 
+def _wrap_code(region):
+    if not isinstance(region,(tuple,list)) or len(region)!=4 or any(not isinstance(n,int) for n in region):
+        raise ValueError('wrap needs integer atlas x, y, width, height')
+    x,y,w,h=region
+    if not (0<=x<128 and 0<=y<160 and 1<=w<=128 and 1<=h<=128):
+        raise ValueError('wrap region is outside the atlas')
+    if w&(w-1) or h&(h-1) or x%w or y%h or x+w>128 or y+h>160:
+        raise ValueError('wrap region must be power-of-two sized, aligned and inside the atlas')
+    return x|(y<<7)|((8-w.bit_length())<<15)|((8-h.bit_length())<<18)
+
+
+def _wrap_region(code):
+    return (code&127,(code>>7)&255,1<<(7-((code>>15)&7)),1<<(7-((code>>18)&7)))
+
+
 def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
     if len(triangles) > 64:
         raise ValueError('at most 64 triangles after clipping')
@@ -162,6 +179,21 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
     if any(not all(math.isfinite(a) for a in (v.x,v.y,v.inv_z,v.u,v.v)) or v.inv_z <= 0 for v in vertices):
         raise ValueError('vertices must be finite with positive inverse depth')
     scale = min(262144., 262143. / max(v.inv_z for v in vertices))
+    uv_sets=[]; wrap_codes=[]
+    for triangle in triangles:
+        coords=[(v.u,v.v) for v in triangle.vertices]
+        code=None
+        if triangle.wrap is not None:
+            if triangle.texture is None: raise ValueError('solid materials cannot wrap UVs')
+            code=_wrap_code(triangle.wrap)
+            # Removing whole periods preserves wrapping and handles negative
+            # coordinates using the existing unsigned homogeneous attributes.
+            bu,bv=math.floor(min(u for u,v in coords)),math.floor(min(v for u,v in coords))
+            coords=[(u-bu,v-bv) for u,v in coords]
+            peak=max(v.inv_z*max(1.,u,w) for v,(u,w) in zip(triangle.vertices,coords))
+            if not math.isfinite(peak): raise ValueError('wrapped UV range exceeds fixed-point precision')
+            scale=min(scale,262000./peak)
+        uv_sets.append(coords); wrap_codes.append(code)
     # Projected edge-on faces can have representable vertices but Q30 plane
     # gradients larger than signed 32 bits. All three homogeneous attributes
     # may share a smaller scale without changing perspective or depth order.
@@ -169,7 +201,8 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
         records = []
         overflow = False
         peak_gradient = 0
-        for triangle in triangles:
+        for triangle_index,triangle in enumerate(triangles):
+            wrap_code=wrap_codes[triangle_index]
             if triangle.texture is not None and triangle.texture != 0:
                 raise ValueError('texture must be 0 (atlas) or None (solid)')
             if not isinstance(triangle.color,int) or not 0<=triangle.color<=65535:
@@ -186,14 +219,14 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                 if not (a.x==c.x and a.y==b.y and b.x>a.x and c.y>a.y and a.inv_z==b.inv_z==c.inv_z):
                     raise ValueError('rectangle needs top-left, top-right, bottom-left at constant depth')
             points = []
-            for v in triangle.vertices:
+            for v,(u,w) in zip(triangle.vertices,uv_sets[triangle_index]):
                 x, y = round(v.x*16), round(v.y*16)
                 q = round(v.inv_z*scale)
                 if not (0 <= x <= RENDER_WIDTH*16 and 0 <= y <= 7680):
                     raise ValueError('clip vertices to the viewport before submission')
                 if not 4 <= q <= 262143:
                     raise ValueError('scene depth/gradient range exceeds supported fixed-point precision')
-                points.append((x,y,q,round(max(0.,min(1.,v.u))*q) if triangle.texture is not None else 0,round(max(0.,min(1.,v.v))*q) if triangle.texture is not None else 0))
+                points.append((x,y,q,round((u if wrap_code is not None else max(0.,min(1.,u)))*q) if triangle.texture is not None else 0,round((w if wrap_code is not None else max(0.,min(1.,w)))*q) if triangle.texture is not None else 0))
             dx1,dy1=points[1][0]-points[0][0],points[1][1]-points[0][1]
             dx2,dy2=points[2][0]-points[0][0],points[2][1]-points[0][1]
             area=dx1*dy2-dx2*dy1
@@ -230,6 +263,9 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                 slot=2 if triangle.texture is None else 1
                 points=[(x,y,q|(g<<18),u,v) for (x,y,q,u,v),g in zip(points,vertex_gains)]
             elif gain!=128: slot|=(gain>>5)<<2
+            if wrap_code is not None:
+                slot|=16|(((wrap_code>>18)&7)<<5)
+                points=[(x,y,q|(((wrap_code>>(6*i))&63)<<26),u,v) for i,(x,y,q,u,v) in enumerate(points)]
             records.append(struct.pack('<BB',slot,flags)+b''.join(struct.pack('<hhIII',*p) for p in points))
         if not overflow:
             return records
@@ -246,24 +282,33 @@ def prepare_record(record: bytes) -> bytes:
     their error over 480 lines is < 481/2**EDGE_FRAC pixels. RTL corrects the
     estimate using the exact biased edge equation, preserving top-left rules.
     """
-    if len(record)!=50 or record[0]>15:
+    if len(record)!=50 or (not record[0]&16 and record[0]>15):
         raise ValueError('invalid triangle record')
-    gain=((record[0]>>2)<<5)|(record[1]>>3) if record[1]&4 else 128
+    gain=(((record[0]>>2)&3)<<5)|(record[1]>>3) if record[1]&4 else 128
     if not record[1]&4 and (record[1]&0xf8 or record[0]&12): raise ValueError('invalid lighting flags')
     gouraud=(record[0]&3) in (1,2)
     solid=(record[0]&3) in (2,3)
     p=[struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)]
-    vertex_gains=[q>>18 for x,y,q,u,v in p] if gouraud else [gain]*3
+    wrapped=bool(record[0]&16)
+    wrap_code=None
+    if wrapped:
+        if solid: raise ValueError('solid materials cannot wrap UVs')
+        wrap_code=((record[0]>>5)<<18)|sum((point[2]>>26)<<(6*i) for i,point in enumerate(p))
+        _wrap_code(_wrap_region(wrap_code))
+    elif any(point[2]>>26 for point in p): raise ValueError('invalid quantized depth')
+    if wrapped and not gouraud and any((point[2]>>18)&255 for point in p):
+        raise ValueError('invalid wrapped depth flags')
+    vertex_gains=[(q>>18)&255 for x,y,q,u,v in p] if gouraud else [gain]*3
     if gouraud:
         if record[1]&0xfc or record[0]&12 or any(g>128 for g in vertex_gains):
             raise ValueError('invalid Gouraud record')
-        p=[(x,y,q&262143,u,v) for x,y,q,u,v in p]
+    if gouraud or wrapped: p=[(x,y,q&262143,u,v) for x,y,q,u,v in p]
     color=p[0][3] if solid else 0
     if solid:
         if color>65535 or p[0][4] or any(v[3] or v[4] for v in p[1:]): raise ValueError('invalid solid color record')
         p=[(x,y,q,0,0) for x,y,q,u,v in p]
     for x,y,q,u,v in p:
-        if not (0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 and 4<=q<=262143 and 0<=u<=q and 0<=v<=q):
+        if not (0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 and 4<=q<=262143 and 0<=u<=(262143 if wrapped else q) and 0<=v<=(262143 if wrapped else q)):
             raise ValueError('invalid quantized vertex')
     x,y=zip(*(v[:2] for v in p))
     dx1,dx2=x[1]-x[0],x[2]-x[0]
@@ -318,6 +363,15 @@ def prepare_record(record: bytes) -> bytes:
         for i in range(3): words[2+i]|=((packed>>(14*i))&16383)<<18
         words[17]|=((packed>>42)&0xfffffff)<<4
         words[1]|=((packed>>70)&3)<<14|((packed>>72)&3)<<29
+    if wrapped:
+        words[1]|=1<<31
+        words[0]|=(wrap_code&7)<<29
+        for edge in range(3):
+            # Sign-redundant edge bits carry the tile parameters. Canonical
+            # edge values are A:s14, B:s15, C:s29 for either address mode.
+            ab=5+2*edge; c=6+2*edge
+            words[c]=(words[c]&0x1fffffff)|(((wrap_code>>(3+3*edge))&7)<<29)
+            words[ab]=(words[ab]&0x7fff3fff)|(((wrap_code>>(12+2*edge))&3)<<14)|(((wrap_code>>(18+edge))&1)<<31)
     return struct.pack('<24I',*(v&0xffffffff for v in words))
 
 
@@ -330,6 +384,7 @@ def prepare_bins(records):
     masks=[0]*240
     for index,record in enumerate(records):
         lo,hi=struct.unpack_from('<HH',record)
+        hi&=8191
         first=(lo+7)//16; last=(hi+1-8)//16
         if first>last: continue
         for band in range(first//8,last//8+1):
@@ -362,6 +417,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0) -> PreparedSce
     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
     if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
     if any(t.gouraud for t in triangles): features|=FEATURE_GOURAUD
+    if any(t.wrap is not None for t in triangles): features|=FEATURE_WRAP
     bins=tuple(bin_packets(records))
     return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins)
 

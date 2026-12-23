@@ -49,6 +49,8 @@ module units;
     reg [2:0] face=0;
     reg solid=0,gouraud=0;
     reg [7:0] pixel_light=128;
+    reg wrap_uv=0;
+    reg [20:0] wrap_region=0;
     reg [15:0] base_color=16'hffff;
     reg [7:0] light_gain=128;
     reg signed [31:0] q=0,uq=0,vq=0;
@@ -63,10 +65,12 @@ module units;
         // reciprocal lookup samples just below texel (64,40), at (63,39).
         if(write_x>=202 && write_x<218 && write_color!==16'h1dbc)
             $fatal(1,"perspective normalization at x=%d: %h",write_x,write_color);
-        if(write_x>=225) begin
+        if(write_x>=225 && write_x<241) begin
             if(write_color!==((((31*((write_x-225)*8))>>7)<<11)|(((63*((write_x-225)*8))>>7)<<5)|((31*((write_x-225)*8))>>7)))
                 $fatal(1,"Gouraud pixel gain alignment at x=%d: %h",write_x,write_color);
         end
+        if(write_x>=241 && write_x<=244 && write_color!==16'h320c)
+            $fatal(1,"wrapped UV sample at x=%d: %h",write_x,write_color);
         writes=writes+1;
     end
     task automatic fragment(input integer depth_value, address);
@@ -209,6 +213,15 @@ module units;
         repeat(12) @(negedge clk);
         if(writes!=76) $fatal(1,"Gouraud stream throughput");
         solid=0; gouraud=0;
+        // Repeating a tile must use the fractional UVs even when uq/vq>q.
+        solid=0; gouraud=0; wrap_uv=1; wrap_region=(21'd1<<15)|(21'd1<<18);
+        for(n=0;n<4;n=n+1) begin
+            @(negedge clk); q=50000<<12; uq=(25000+n*50000)<<12; vq=(12500+(n/2)*50000)<<12; x=241+n; valid=1;
+        end
+        @(negedge clk); valid=0;
+        repeat(12) @(negedge clk);
+        if(writes!=80) $fatal(1,"wrapped UV stream throughput");
+        wrap_uv=0;
         face=0;
         for(k=0;k<4;k=k+1) check_tmds(0,0,k);
         for(k=0;k<4;k=k+1) for(n=0;n<256;n=n+1) check_tmds(n,1,0);

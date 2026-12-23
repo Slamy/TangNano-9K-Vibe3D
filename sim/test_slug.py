@@ -98,6 +98,19 @@ class SlugTests(unittest.TestCase):
             for dt in np.linspace(-.02,.02,41):
                 prepare_scene(self.slug.triangles(seconds+float(dt)))
 
+    def test_floor_repeats_without_more_geometry(self):
+        from atlas import GRASS_RECT
+        repeated=Slug(floor_repeat=4); single=Slug(floor_repeat=0)
+        for seconds in (0,8,15,20):
+            a,b=repeated.triangles(seconds),single.triangles(seconds)
+            self.assertEqual(len(a),len(b))
+            shape=lambda triangles:[tuple((v.x,v.y,v.inv_z) for v in t.vertices) for t in triangles]
+            self.assertEqual(shape(a),shape(b))
+            self.assertTrue(any(t.wrap==GRASS_RECT for t in a))
+            self.assertFalse(any(t.wrap is not None for t in b))
+        for value in (-1,float('nan')):
+            with self.assertRaises(ValueError): Slug(floor_repeat=value)
+
     def test_persistent_atlas(self):
         from atlas import decode, rgb565
         indices,palette=self.slug.atlas()
@@ -109,7 +122,14 @@ class SlugTests(unittest.TestCase):
         eye=Image.open(self.slug.assets/'eye.png')
         self.assertEqual(eye.size,(32,32))
         np.testing.assert_array_equal(colors[128:160,:32]==0,np.asarray(eye)[:,:,3]==0)
-        self.assertEqual(len(np.unique(colors[128:144,32:96])),8)
+        from atlas import GRASS_RECT
+        x,y,w,h=GRASS_RECT
+        self.assertEqual((w,h),(32,32))
+        grass=colors[y:y+h,x:x+w]
+        np.testing.assert_array_equal(grass,rgb565(Image.open(self.slug.assets/'grass.png')))
+        self.assertGreater(len(np.unique(grass)),8)
+        self.assertLessEqual(len(np.unique(grass)),16)
+        self.assertFalse(np.all(grass[16:]==grass[15:16]))
         self.assertLessEqual(len(np.unique(colors)),256)
 
     def test_pupils_face_head_and_cull_back_faces(self):

@@ -24,7 +24,11 @@ module renderer #(parameter BUDGET_ONLY=0) (
     localparam RENDER_WIDTH=640;
 
     reg [1:0] bin_word, texture_id;
-    reg color_key, rectangle, solid, gouraud;
+    reg color_key, rectangle, solid, gouraud, wrap_uv;
+    reg [20:0] wrap_region;
+    wire [20:0] pref_wrap={prefetched[9][31],prefetched[7][31],prefetched[5][31],
+        prefetched[9][15:14],prefetched[7][15:14],prefetched[5][15:14],
+        prefetched[10][31:29],prefetched[8][31:29],prefetched[6][31:29],prefetched[0][31:29]};
     reg signed [20:0] light_gx,light_gy;
     reg signed [31:0] light_origin;
     wire [73:0] pref_light={prefetched[1][30:29],prefetched[1][15:14],prefetched[17][31:4],prefetched[4][31:18],prefetched[3][31:18],prefetched[2][31:18]};
@@ -50,7 +54,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [31:0] fetched_data;
     reg outside_y;
     always @(posedge clk) outside_y <= $signed(sub_y[15:0])<$signed(fetched_data[15:0]) ||
-        $signed(sub_y[15:0])>$signed(fetched_data[31:16]);
+        $signed(sub_y[15:0])>$signed({3'd0,fetched_data[28:16]});
     reg fetch_issuing, fetch_exhausted;
     reg [2:0] fetch_valid;
     reg [4:0] fetch_tag1,fetch_tag2,fetch_tag3;
@@ -143,8 +147,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
     // These words arrive well before the last coefficient. Resolve crossing
     // flags in the fetch stage instead of spending preparation clocks on them.
     always @(posedge clk) begin
-        pref_vertex_y1<=$signed({3'd0,prefetched[1][28:16]})-$signed(prefetched[5][15:0]);
-        pref_vertex_y2<=$signed({3'd0,prefetched[1][28:16]})+$signed(prefetched[9][15:0]);
+        pref_vertex_y1<=$signed({3'd0,prefetched[1][28:16]})-$signed({{2{prefetched[5][13]}},prefetched[5][13:0]});
+        pref_vertex_y2<=$signed({3'd0,prefetched[1][28:16]})+$signed({{2{prefetched[9][13]}},prefetched[9][13:0]});
         pref_below_vertex[0]<=$signed(sub_y[15:0])>=$signed({3'd0,prefetched[1][28:16]});
         pref_below_vertex[1]<=$signed(sub_y[15:0])>=pref_vertex_y1;
         pref_below_vertex[2]<=$signed(sub_y[15:0])>=pref_vertex_y2;
@@ -159,8 +163,9 @@ module renderer #(parameter BUDGET_ONLY=0) (
         edge_b_latched<=by[(edge_no)*16+:16];
         // Look ahead at edge changes so the registered DSP input needs no extra clocks.
         if(state[12] && edge_no!=2) edge_b_latched<=by[(edge_no+1'b1)*16+:16];
-        if(take_descriptor) edge_b_latched<=prefetched[5][31:16];
+        if(take_descriptor) edge_b_latched<={prefetched[5][30],prefetched[5][30:16]};
         selected_c <= ec[(edge_no)*32+:32];
+
         edge_positive <= selected_a > 0;
         selected_origin_base <= $signed({2'b0, base[(attr_clock>=7 ? 2 : (attr_clock>=5 ? 1 : 0))*18+:18], 12'b0});
     end
@@ -185,7 +190,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [3:0] span_cooldown;
     reg [9:0] span_x, span_end;
     reg [2:0] span_face;
-    reg span_solid,span_gouraud;
+    reg span_solid,span_gouraud,span_wrap;
+    reg [20:0] span_wrap_region;
     // Vertex intensities are in [0,1]. Q16 plane rounding over the
     // viewport adds <.018, so signed 18-bit [-2,2) storage is sufficient.
     reg signed [17:0] span_illumination;
@@ -208,6 +214,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 span_end<=xmax;
                 span_face<={color_key,texture_id};
                 span_solid<=solid; span_gouraud<=gouraud;
+                span_wrap<=wrap_uv; span_wrap_region<=wrap_region;
                 span_illumination<=illumination_at_start; span_light_step<=light_gx;
                 span_color<=solid_color; span_light<=light_gain;
                 for(integer i=0;i<3;i=i+1) begin
@@ -311,6 +318,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
         .face(span_face),
         .solid(span_solid),.base_color(span_color),.light_gain(span_light),
         .gouraud(span_gouraud),.pixel_light(pixel_light),
+        .wrap_uv(span_wrap),.wrap_region(span_wrap_region),
         .texture_write(texture_write), .texture_address(texture_address), .texture_data(texture_data),
         .q(span_accum[0]),
         .uq(span_accum[1]),
@@ -378,16 +386,18 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         if(take_descriptor) begin
                             ox<={2'd0,prefetched[1][13:0]}; oy<={3'd0,prefetched[1][28:16]};
                             gouraud<=prefetched[17][0]!=prefetched[17][1];
+                            wrap_uv<=prefetched[1][31]; wrap_region<=pref_wrap;
                             light_origin<=pref_light[31:0]; light_gx<=pref_light[52:32]; light_gy<=pref_light[73:53];
                             for(integer i=0;i<3;i=i+1) begin
-                                base[i*18+:18]<=prefetched[2+i][17:0];
-                                ax[i*16+:16]<=prefetched[5+2*i][15:0]; by[i*16+:16]<=prefetched[5+2*i][31:16];
-                                ec[i*32+:32]<=prefetched[6+2*i];
-                                gx[i*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[11+2*i];
-                                gy[i*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[12+2*i];
-                                edge_slope[i*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
-                                edge_origin[i*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
-                                edge_first_line[i*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
+                                base[(i)*18+:18]<=prefetched[2+i][17:0];
+                                ax[(i)*16+:16]<={{2{prefetched[5+2*i][13]}},prefetched[5+2*i][13:0]};
+                                by[(i)*16+:16]<={prefetched[5+2*i][30],prefetched[5+2*i][30:16]};
+                                ec[(i)*32+:32]<={{3{prefetched[6+2*i][28]}},prefetched[6+2*i][28:0]};
+                                gx[(i)*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[11+2*i];
+                                gy[(i)*32+:32]<=(prefetched[17][1] && i!=0) ? 0 : prefetched[12+2*i];
+                                edge_slope[(i)*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
+                                edge_origin[(i)*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
+                                edge_first_line[(i)*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
 
                             end
                             texture_id<=prefetched[17][1:0]; color_key<=prefetched[17][2];

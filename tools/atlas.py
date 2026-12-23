@@ -4,6 +4,7 @@ import numpy as np
 from PIL import Image
 
 WIDTH, HEIGHT = 128, 160
+GRASS_RECT = (32,128,32,32)
 
 def rgb565(image):
     p=np.asarray(image.convert('RGB'),dtype=np.uint16)
@@ -37,12 +38,12 @@ def slug_atlas(source,out):
     colors[:128]=rgb565(skin)
     eyes=rgb565(eye); eyes[np.asarray(eye)==0]=0
     colors[128:160,:32]=eyes
-    noise=np.random.default_rng(9182).integers(0,8,size=(16,64))
-    grass=np.array([((r>>3)<<11)|((g>>2)<<5)|(b>>3) for r,g,b in
-                    ((35+4*i,91+5*i,22+3*i) for i in range(8))],dtype=np.uint16)
-    colors[128:144,32:96]=grass[noise]
-    # Extend the grass edges into the otherwise unused strip for safe sampling.
-    colors[144:160,32:96]=colors[143:144,32:96]
+    # Match the square ground's aspect and retain the original grass artwork.
+    grass=Image.open(source/'floor.png').convert('RGB').resize((32,32),Image.Resampling.BOX)
+    grass=grass.quantize(colors=16,dither=Image.Dither.NONE)
+    grass.save(out/'grass.png')
+    x,y,w,h=GRASS_RECT
+    colors[y:y+h,x:x+w]=rgb565(grass)
     indices,palette=encode(colors)
     (out/'atlas.bin').write_bytes(indices); (out/'palette.bin').write_bytes(palette)
     preview=Image.fromarray(np.frombuffer(indices,dtype=np.uint8).reshape(HEIGHT,WIDTH),'P')

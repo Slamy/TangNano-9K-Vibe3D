@@ -114,11 +114,11 @@ def main():
     from atlas import slug_atlas
     slug_atlas(source/'textures',out)
     files=['meshes/ps1slug_onlyModel.dae','meshes/slugUpTentacle.ply','meshes/slugPupil.ply',
-           'textures/texture_leopardslug_8bpp.png','textures/billboard_eye_4bpp.png']
+           'textures/texture_leopardslug_8bpp.png','textures/billboard_eye_4bpp.png','textures/floor.png']
     (out/'SOURCE.md').write_text('# PS1Slug showcase assets\n\nConverted from the user’s PS1Slug project. Original artwork remains the property of its author.\n'
         'Body: 44/32/24/20/16/12 triangle LODs, original skin weights and corner UVs; original 128×128 skin retained at full resolution and original RGB565 colours in an indexed 128×160 atlas. '
         'Eye: original 32×32 sprite, palette index zero made transparent. Stalk and pupil: original PLY meshes; runtime reduces radial segments for medium LODs. For LODs 20 and below, stalks use two-triangle ribbons and each pupil uses a six-sided, four-triangle raised ridge. All stalks and pupils use solid materials; stalks and pupils are opaque black. '
-        'Atlas: shared 256-entry RGB565 palette, full-resolution skin, eye sprite and eight generated grass shades. No game code, audio or disc image included.\n\nRebuild: `make slug-assets PS1SLUG_SOURCE=/path/to/PS1Slug`\n\nSource SHA-256:\n\n'+''.join(f'- `{name}`: `{hashlib.sha256((source/name).read_bytes()).hexdigest()}`\n' for name in files))
+        'Atlas: shared 256-entry RGB565 palette, full-resolution skin, eye sprite and original floor texture reduced to a square 32×32 tile with 16 grass colours. No game code, audio or disc image included.\n\nRebuild: `make slug-assets PS1SLUG_SOURCE=/path/to/PS1Slug`\n\nSource SHA-256:\n\n'+''.join(f'- `{name}`: `{hashlib.sha256((source/name).read_bytes()).hexdigest()}`\n' for name in files))
     print(f'Converted slug assets to {out}')
 
 if __name__=='__main__': main()

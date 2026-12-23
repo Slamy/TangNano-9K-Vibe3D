@@ -25,8 +25,10 @@ def raster(records,background=0):
         points=np.array([struct.unpack_from('<hhIII',record,2+16*i) for i in range(3)],dtype=np.int64)
         x,y,q,u,v=points.T
         gouraud=texture in (1,2)
-        vertex_gains=q>>18 if gouraud else None
-        if gouraud: q=q&262143
+        vertex_gains=(q>>18)&255 if gouraud else None
+        wrapped=bool(record[0]&16)
+        wrap_code=(((record[0]>>5)&7)<<18)|sum(int(value>>26)<<(6*i) for i,value in enumerate(q)) if wrapped else 0
+        if gouraud or wrapped: q=q&262143
         solid=texture in (2,3)
         solid_color=int(u[0]) if solid else 0
         if solid: u=np.zeros_like(u); v=np.zeros_like(v)
@@ -52,15 +54,20 @@ def raster(records,background=0):
             attributes.append(sample)
         qq,uu,vv=attributes
         validq=np.clip(qq,1,262143)
-        uu=np.clip(uu,0,validq); vv=np.clip(vv,0,validq)
+        uu=np.clip(uu,0,262143 if wrapped else validq); vv=np.clip(vv,0,262143 if wrapped else validq)
         shift=np.maximum(0,17-np.floor(np.log2(validq)).astype(np.int64))
         reciprocal=RECIP[((validq<<shift)>>7)&1023]
-        tx=np.clip((uu*reciprocal)>>(26-shift),0,255)//2
-        ty=np.clip((vv*reciprocal)>>(26-shift),0,255)*5//8
+        tu=(uu*reciprocal)>>(26-shift); tv=(vv*reciprocal)>>(26-shift)
+        if wrapped:
+            tx=(wrap_code&127)|((tu&255)>>(1+((wrap_code>>15)&7)))
+            ty=((wrap_code>>7)&255)|((tv&255)>>(1+((wrap_code>>18)&7)))
+        else:
+            tx=np.clip(tu,0,255)//2
+            ty=np.clip(tv,0,255)*5//8
         win=mask & (qq>depth)
         colors=np.full((480,RENDER_WIDTH),solid_color,dtype=np.uint32) if solid else ATLAS[ty,tx].astype(np.uint32)
         if record[1]&1: win &= colors!=0
-        gain=((record[0]>>2)<<5)|(record[1]>>3) if record[1]&4 else 128
+        gain=(((record[0]>>2)&3)<<5)|(record[1]>>3) if record[1]&4 else 128
         if gouraud:
             a,b=int(vertex_gains[1]-vertex_gains[0]),int(vertex_gains[2]-vertex_gains[0])
             dx1,dx2,dy1,dy2=int(x[1]-x[0]),int(x[2]-x[0]),int(y[1]-y[0]),int(y[2]-y[0])
@@ -140,12 +147,12 @@ def main():
         commands.append(f'{status} {packet.hex()} {capture} {count}')
         return packet
     def mapped(triangles):
-        return [Triangle(tuple(Vertex(v.x,v.y,v.inv_z,*diagnostic_uv(v.u,v.v,t.texture or 0),v.light) for v in t.vertices),
-                         None if t.texture is None else 0,t.color_key,t.rectangle,t.color,t.light,t.gouraud) for t in triangles]
+        return [Triangle(tuple(Vertex(v.x,v.y,v.inv_z,*((v.u,v.v) if t.wrap is not None else diagnostic_uv(v.u,v.v,t.texture or 0)),v.light) for v in t.vertices),
+                         None if t.texture is None else 0,t.color_key,t.rectangle,t.color,t.light,t.gouraud,t.wrap) for t in triangles]
     def scene(triangles,bg=0,name=None,status=0,native=False):
         if not native: triangles=mapped(triangles)
         # Fixture coordinates are authored against the former 320-wide view.
-        triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v,v.light) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light,t.gouraud) for t in triangles]
+        triangles=[Triangle(tuple(Vertex(v.x*(.8 if native else 2),v.y,v.inv_z,v.u,v.v,v.light) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light,t.gouraud,t.wrap) for t in triangles]
 
         records=pack_triangles(triangles)
         command(BEGIN_SCENE,struct.pack('<H',bg))
@@ -240,6 +247,32 @@ def main():
         gouraud.append(Triangle(verts,texture,key,color=color,gouraud=True))
         if key: gouraud.append(material_rect(x,y,.1,None,0x001f,width=92,height=100))
     scene(gouraud,0x1083,'gouraud')
+    # Wrapped UVs are tile-local, repeat beyond 1 and accept negative inputs.
+    # Include Gouraud, rectangles, extreme tile dimensions and nonzero header
+    # metadata so all descriptor bit fields and atlas edges are exercised.
+    wrapped=[]
+    for i,region in enumerate(((0,0,64,64),(64,0,64,64),(0,64,64,64),(1,159,1,1),(0,0,128,128),(0,128,128,32))):
+        x,y=8+(i%3)*100,8+(i//3)*150
+        verts=(Vertex(x,y,.4,-.25,-1.25,.2),Vertex(x+88,y+3,.15,5.75,-1.25,1),Vertex(x+8,y+132,.3,-.25,3.75,.6))
+        wrapped.append(Triangle(verts,gouraud=bool(i%2),wrap=region,light=.75))
+    wrapped.append(Triangle((Vertex(8,340,.3,-.5,-.5),Vertex(296,340,.3,4.5,-.5),Vertex(8,460,.3,-.5,3.5)),rectangle=True,wrap=(0,0,64,64)))
+    scene(wrapped,0x1083,'wrapped')
+    def repack_region(desc,code):
+        words=list(struct.unpack('<24I',desc)); words[0]=(words[0]&0x1fffffff)|((code&7)<<29)
+        for e in range(3):
+            words[6+2*e]=(words[6+2*e]&0x1fffffff)|(((code>>(3+3*e))&7)<<29)
+            words[5+2*e]=(words[5+2*e]&0x7fff3fff)|(((code>>(12+2*e))&3)<<14)|(((code>>(18+e))&1)<<31)
+        return struct.pack('<24I',*words)
+    valid=prepare_records(pack_triangles([wrapped[0]]))[0]
+    for code in (33|(128<<7)|(2<<15)|(2<<18), (160<<7)|(7<<15)|(7<<18), (128<<7)|(1<<15)|(1<<18)):
+        command(BEGIN_SCENE,b'\0\0')
+        command(DRAW_PREPARED,repack_region(valid,code),status=5); command(PRESENT,status=3)
+    for clear_wrap in (True,False):
+        bad=bytearray(valid)
+        index=4 if clear_wrap else 68
+        value=struct.unpack_from('<I',bad,index)[0]
+        struct.pack_into('<I',bad,index,value&0x7fffffff if clear_wrap else (value&~3)|3)
+        command(BEGIN_SCENE,b'\0\0'); command(DRAW_PREPARED,bad,status=5); command(PRESENT,status=3)
     for slot,value in enumerate(saved):
         value=int(value); set_corner(slot,value)
     scene([],0x1234,'empty')
@@ -317,7 +350,7 @@ def main():
     # Short phase sweep keeps default textures and exercises commit and CDC.
     quick=[]
     qs=1000
-    prepared=prepare_records(pack_triangles([Triangle(tuple(Vertex(v.x*.8,v.y,v.inv_z,v.u,v.v,v.light) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light,t.gouraud) for t in cube(.63)]))
+    prepared=prepare_records(pack_triangles([Triangle(tuple(Vertex(v.x*.8,v.y,v.inv_z,v.u,v.v,v.light) for v in t.vertices),t.texture,t.color_key,t.rectangle,t.color,t.light,t.gouraud,t.wrap) for t in cube(.63)]))
     packets=[(HELLO,b''),(BEGIN_SCENE,b'\0\0')]
     packets += [(DRAW_PREPARED,b''.join(prepared[i:i+2])) for i in range(0,len(prepared),2)]
     packets += [(WRITE_BINS,bins) for bins in bin_packets(prepared)]

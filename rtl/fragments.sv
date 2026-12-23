@@ -12,6 +12,8 @@ module fragments (
     input wire [7:0] light_gain,
     input wire gouraud,
     input wire [7:0] pixel_light,
+    input wire wrap_uv,
+    input wire [20:0] wrap_region,
     input wire texture_write,
     input wire [15:0] texture_address,
     input wire [15:0] texture_data,
@@ -43,8 +45,8 @@ module fragments (
 
     end
     wire [17:0] sample_q = q[29:12];
-    wire [17:0] sample_u = uq < 0 ? 18'd0 : (uq > q ? sample_q : uq[29:12]);
-    wire [17:0] sample_v = vq < 0 ? 18'd0 : (vq > q ? sample_q : vq[29:12]);
+    wire [17:0] sample_u = uq < 0 ? 18'd0 : (!wrap_uv && uq > q ? sample_q : uq[29:12]);
+    wire [17:0] sample_v = vq < 0 ? 18'd0 : (!wrap_uv && vq > q ? sample_q : vq[29:12]);
     // Normalization, ROM access, multiplication and address generation have
     // separate registers. Every stage accepts a new fragment every clock.
     reg [17:0] norm0, norm1;
@@ -183,17 +185,20 @@ module fragments (
             pass5 <= pass4;
             // Fine shift is at most three. A coarse quotient >=2048
             // will clamp to 255 afterwards, so saturating here is exact.
-            pu6 <= |coarse_u[35:11] ? 11'd2047 : coarse_u[10:0];
-            pv6 <= |coarse_v[35:11] ? 11'd2047 : coarse_v[10:0];
+            pu6 <= !wrap_uv && |coarse_u[35:11] ? 11'd2047 : coarse_u[10:0];
+            pv6 <= !wrap_uv && |coarse_v[35:11] ? 11'd2047 : coarse_v[10:0];
             fine_shift6 <= right_shift5[1:0];
             pass6 <= pass5;
             // Clamp before storing the quotient. Only eight coordinate bits
             // survive address generation; retain no discarded high bits.
-            pu7 <= |shifted_u[35:8] ? 8'd255 : shifted_u[7:0];
-            pv7 <= |shifted_v[35:8] ? 8'd255 : shifted_v[7:0];
+            pu7 <= !wrap_uv && |shifted_u[35:8] ? 8'd255 : shifted_u[7:0];
+            pv7 <= !wrap_uv && |shifted_v[35:8] ? 8'd255 : shifted_v[7:0];
             pass7 <= pass6;
             // Quotients have eight fractional bits: U*128, V*160.
-            address8 <= {scaled_v[10:3],tex_u[7:1]};
+            if(wrap_uv)
+                address8 <= {wrap_region[14:7] | {1'b0,(tex_v[7:1] >> wrap_region[20:18])},
+                             wrap_region[6:0] | (tex_u[7:1] >> wrap_region[17:15])};
+            else address8 <= {scaled_v[10:3],tex_u[7:1]};
             pass8 <= pass7;
             pass9 <= pass8;
             pass10<=pass9;
@@ -206,10 +211,10 @@ module fragments (
         end
     end
     // synthesis translate_off
-    reg [25:0] previous_material;
+    reg [47:0] previous_material;
     always @(posedge clk) begin
-        previous_material<={gouraud,solid,light_gain,base_color};
-        if(!reset && (|enables) && previous_material!={gouraud,solid,light_gain,base_color})
+        previous_material<={wrap_uv,wrap_region,gouraud,solid,light_gain,base_color};
+        if(!reset && (|enables) && previous_material!={wrap_uv,wrap_region,gouraud,solid,light_gain,base_color})
             $fatal(1,"span material changed before shader drain");
     end
     always @(posedge clk)

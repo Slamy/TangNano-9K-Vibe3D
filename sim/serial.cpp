@@ -143,7 +143,7 @@ int main(int argc,char** argv) {
             unsigned baud=unsigned(raw[14])|(unsigned(raw[15])<<8)|(unsigned(raw[16])<<16)|(unsigned(raw[17])<<24);
             require(baud==UART_BAUD,"HELLO baud does not match test transport");
         }
-        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==63 && raw[8]==0,"wrong feature response");
+        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==127 && raw[8]==0,"wrong feature response");
         if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12)) {
             auto ms=[](uint64_t ticks) { return double(ticks)/(6.0*63000.0); };
             auto cycles_ms=[&](unsigned i) { return double(state_counts[i]-before[i])/63000.0; };
