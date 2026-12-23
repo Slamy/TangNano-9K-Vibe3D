@@ -11,6 +11,13 @@ from vibe3d import *
 from serial_demo import cube, clip_polygon
 
 class ProtocolTests(unittest.TestCase):
+    def test_clipping_is_separate_from_deadline_failure(self):
+        client=Client.__new__(Client)
+        for fault in range(4):
+            client.command=Mock(return_value=b'\0'+struct.pack('<HBBHHHBH',2,1,44,2400,90,1973,fault,0))
+            status=client.status()
+            self.assertEqual(status['deadline_error'],bool(fault&1))
+            self.assertEqual(status['scanline_clipped'],bool(fault&2))
     def test_client_hello_atlas_and_legacy_firmware(self):
         for count,features in ((1,31),(3,15)):
             serial_port=Mock()

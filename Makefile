@@ -72,9 +72,14 @@ gowin: $(ASSETS)
 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
 program:
 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
-test: units serializer hdmi host slug-host serial stream stream-unit dsp-unit lint
+test: units serializer hdmi host slug-host serial stream stream-unit dsp-unit cutoff lint
 clean:
 	rm -rf build impl
+
+.PHONY: cutoff
+cutoff: build/serial_obj/Vserial_harness
+	$(PYTHON) tools/cutoff_fixtures.py
+	for phase in {0..14}; do build/serial_obj/Vserial_harness $$phase build/cutoff/scene.commands; done | tee build/cutoff/phases.log
 
 .PHONY: stream
 build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/eye_lighting.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) build/render-config | build
@@ -97,7 +102,7 @@ dsp-unit: build/dsp_unit_obj/Vdsp_unit
 	$< | tee build/dsp_unit_test.log
 
 .PHONY: dsp-serial
-build/dsp_serial_obj/Vserial_harness: Makefile build/render-config rtl/render_config.svh $(VIDEO) sim/serial.cpp sim/serial_harness.sv build/gowin-dsp-model.v $(ASSETS) | build
+build/dsp_serial_obj/Vserial_harness: Makefile rtl/render_config.svh $(VIDEO) sim/serial.cpp sim/serial_harness.sv build/gowin-dsp-model.v $(ASSETS) | build
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) -Wno-fatal -DVIBE3D_DSP_MODEL --top-module serial_harness --Mdir build/dsp_serial_obj $(VIDEO) sim/serial_harness.sv build/gowin-dsp-model.v $(CURDIR)/sim/serial.cpp > build/dsp_serial_compile.log 2>&1
 dsp-serial: build/slug.commands build/dsp_serial_obj/Vserial_harness
 	build/dsp_serial_obj/Vserial_harness 0 build/slug.commands | tee build/dsp_serial_test.log

@@ -142,6 +142,25 @@ class SlugTests(unittest.TestCase):
         for value in (-1,float('nan')):
             with self.assertRaises(ValueError): Slug(floor_repeat=value)
 
+    def test_larger_floor_keeps_grass_density_and_model(self):
+        larger=Slug(floor_scale=4)
+        for seconds in (0,8,15,24):
+            a,b=self.slug.triangles(seconds),larger.triangles(seconds)
+            model=lambda ts:[t for t in ts if t.cache_key[0]!='ground']
+            self.assertEqual(model(a),model(b))
+            # Perspective attributes at the same screen location describe the
+            # same world-space grass, regardless of the floor's outer edges.
+            def plane(ts):
+                t=next(t for t in ts if t.cache_key[0]=='ground')
+                vertices=t.vertices
+                xy=np.array([(v.x,v.y,1) for v in vertices])
+                attributes=np.array([(v.inv_z,v.u*v.inv_z,v.v*v.inv_z) for v in vertices])
+                return np.array((320,440,1))@np.linalg.solve(xy,attributes)
+            np.testing.assert_allclose(plane(a),plane(b),atol=1e-10)
+            pack_triangles(b)
+        for value in (0,-1,float('nan'),float('inf')):
+            with self.assertRaises(ValueError): Slug(floor_scale=value)
+
     def test_persistent_atlas(self):
         from atlas import decode, rgb565
         indices,palette=self.slug.atlas()

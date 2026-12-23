@@ -138,3 +138,24 @@ geometry updates with 30 Hz palette changes. The RTL profile's
 commands; `total_ms` describes only the individual frame command. The profile
 summarizer uses commit intervals to avoid reporting a fictitious rate above
 60 FPS when palette commands shorten the following frame command's VBlank wait.
+
+## Bounded scanline overload
+
+Firmware with feature bit 8 accepts valid scenes even when their full-work
+estimate exceeds one scanline. Scanout stops issuing fragments at clock 1,960,
+drains previously issued shader/depth writes, and completes before the 1,980
+clock guard inside the 2,000-clock line period. The validator still measures
+the complete workload; PRESENT/FRAME_STREAM estimates may therefore exceed
+2,000. Those estimates are not the measured scanout time.
+
+GET_STATUS exposes sticky `scanline_clipped` separately from `deadline_error`.
+Clipping drops remaining work in submission order and leaves already cleared
+background or earlier primitives intact. No automatic LOD change is needed.
+`make cutoff` exercises fill-bound and preparation-bound overload, recovery,
+and the relative clock phases. Older firmware retains budget rejection.
+
+The placed cutoff build uses 6,877/8,640 logic cells, 5,761/6,693 registers,
+26/26 BSRAM blocks and 7.75/10 DSP units. Gowin's setup, hold, recovery, removal
+and pulse-width checks pass. The fill-bound and preparation-bound RTL tests
+finish no later than 1,974 clocks, including shader drain. These are simulation
+and placed-build results; display acceptance still requires programming the board.

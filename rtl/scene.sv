@@ -1,3 +1,4 @@
+`include "rtl/render_config.svh"
 `timescale 1ns/1ps
 // Scene ownership, host-prepared descriptor upload, textures and admission checking.
 module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
@@ -13,7 +14,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     output reg [15:0] texture_address,
     output reg [15:0] texture_data,
     input wire [15:0] measured_max,
-    input wire deadline_error
+    input wire deadline_error,scanline_clipped
 );
     localparam RENDER_WIDTH=640;
     reg active_bank, active_valid;
@@ -154,7 +155,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         .descriptor_address(check_address),.descriptor(check_data),.descriptor_read(),.bin_read(),
         .bin_address(check_bin_address),.bin_data(back_bin_data),
         .busy(check_busy),.done(check_done),.write_valid(),.write_x(),.write_color(),.write_pair(),
-        .cycles(check_cycles),.max_cycles());
+        .cycles(check_cycles),.max_cycles(),.clipped());
     reg op_stream;
     reg [2:0] batch_count;
     always @(posedge clk) begin
@@ -195,11 +196,10 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     reg [15:0] staged_background, generation, predicted_max, active_max;
     reg [8:0] busiest_line;
     reg [15:0] checked_cost;
-    reg checked_new_max, predicted_over_budget;
+    reg checked_new_max;
     always @(posedge clk) begin
         checked_cost<=check_cycles+16'd2;
         checked_new_max<=checked_cost>predicted_max;
-        predicted_over_budget<=predicted_max>=1800;
     end
     reg [31:0] state, read_return;
     localparam [31:0] IDLE=32'd1<<0;
@@ -342,7 +342,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                         1: begin
                             reply_data[15:8]<=1; reply_data[23:16]<=64; reply_data[31:24]<=1;
                             reply_data[47:32]<=RENDER_WIDTH; reply_data[63:48]<=480;
-                            reply_data[95:64]<=BAUD; reply_data[111:96]<=1800;
+                            reply_data[95:64]<=BAUD; reply_data[111:96]<=`VIBE3D_LINE_ISSUE_LIMIT;
                             reply_data[127:112]<=2000; reply_length<=16;
                         end
                         2: begin
@@ -350,7 +350,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                             reply_data[31:24]<={5'd0,poisoned,building,active_valid};
                             reply_data[39:32]<={1'b0,triangle_count}; reply_data[55:40]<=active_max;
                             reply_data[71:56]<={7'd0,busiest_line}; reply_data[87:72]<=measured_max;
-                            reply_data[95:88]<={7'd0,deadline_error}; reply_data[111:96]<=protocol_errors;
+                            reply_data[95:88]<={6'd0,scanline_clipped,deadline_error}; reply_data[111:96]<=protocol_errors;
                             reply_length<=14;
                         end
                         3: begin
@@ -360,7 +360,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                         4: begin
                             reply_data[23:8]<=predicted_max; reply_data[39:24]<={7'd0,busiest_line}; reply_length<=5;
                         end
-                        5: begin reply_data[23:8]<=16'd255; reply_length<=3; end
+                        5: begin reply_data[23:8]<=16'd511; reply_length<=3; end
                         6: begin reply_data[23:8]<=generation;reply_length<=3;end
                         default: reply_length<=1;
                     endcase
@@ -595,8 +595,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     else begin check_y<=check_y+1'b1; state<=CHECK_START; end
                 end
                 end
-                // Let the registered final budget comparison settle before
-                // accepting a scene on a coincident frame-start pulse.
+                // Let the final maximum settle before committing on VBlank.
                 state[9]: begin
                     if(op_texture) begin
                         if(texture_header_invalid) respond(2);
@@ -606,8 +605,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                 state[19]: begin
                     state<=32'd1<<19;
  begin
-                    if(predicted_over_budget) begin reply_status<=6; reply_kind<=4; state<=REPLY_BUILD; end
-                    else if(frame_start) begin
+                    if(frame_start) begin
                         active_bank<=~active_bank; active_valid<=1;active_count<=triangle_count; background<=staged_background; active_max<=predicted_max;
                         generation<=generation+1'b1; building<=0;
                         reply_status<=0; reply_kind<=3; state<=REPLY_BUILD;

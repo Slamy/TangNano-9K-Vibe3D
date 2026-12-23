@@ -70,6 +70,7 @@ int main(int argc,char** argv) {
             if(!allow_fault) require(!dut.deadline_error,"unexpected video deadline fault");
             if(dut.render_done && dut.generation) {
                 require(dut.actual_cycles<=dut.predicted_max,"budget underestimated actual line "+std::to_string(dut.rendered_y)+" actual "+std::to_string(dut.actual_cycles)+" predicted "+std::to_string(dut.predicted_max));
+                require(dut.actual_cycles<1980,"scanline did not finish before handoff reserve");
                 worst=std::max(worst,unsigned(dut.actual_cycles)); checked_lines++;
             }
             if(rx_phase<0) { if(!dut.uart_tx) { rx_phase=0; rx_count=UART_BIT_CLOCKS/2; rx_shift=0; } }
@@ -165,14 +166,14 @@ int main(int argc,char** argv) {
             std::cout<<"ACCEPT clocks="<<(raw[9]+256*raw[10])<<" line="<<(raw[11]+256*raw[12])<<std::endl;
         if(profile_commands && raw[1]==0x92 && raw[6]==6)
             std::cout<<"REJECT clocks="<<(raw[7]+256*raw[8])<<" line="<<(raw[9]+256*raw[10])<<std::endl;
-        if(raw[1]==0x92 && expected==0) require(raw[9]+256*raw[10]<1800,"accepted over-budget scene");
+
         if(raw[1]==0x81 && raw[6]==0) {
             require(raw.size()==24,"HELLO length");
             require(raw[10]+256*raw[11]==dut.render_width,"HELLO render width");
             unsigned baud=unsigned(raw[14])|(unsigned(raw[15])<<8)|(unsigned(raw[16])<<16)|(unsigned(raw[17])<<24);
             require(baud==UART_BAUD,"HELLO baud does not match test transport");
         }
-        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==0,"wrong feature response");
+        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==1,"wrong feature response");
         if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12 || request[1]==0x16)) {
             auto ms=[](uint64_t ticks) { return double(ticks)/(6.0*63000.0); };
             auto cycles_ms=[&](unsigned i) { return double(state_counts[i]-before[i])/63000.0; };
@@ -195,6 +196,16 @@ int main(int argc,char** argv) {
         if(capture!="-" && raw[6]==0) {
             unsigned previous_frames=frame_count,expected_generation=dut.generation;
             while(frame_count<previous_frames+1 || latest_generation!=expected_generation) step();
+            if(capture=="cutoff") {
+                require(dut.scanline_clipped,"overload did not report clipping");
+                require(latest[0]!=latest[639],"overload did not leave a partial span");
+                for(unsigned y=0;y<480;y++) for(unsigned x=0;x<640;x++) {
+                    unsigned expected=y<96 ? latest[x] : 0x102010;
+                    require(latest[y*640+x]==expected,"cutoff corrupted an adjacent line");
+                }
+                std::cout<<"PASS bounded partial spans and clean adjacent lines"<<std::endl;
+                command_number++;continue;
+            }
             std::ifstream file(capture,std::ios::binary); require(bool(file),"missing reference capture");
             for(unsigned n=0;n<640*480;n++) {
                 // Source sample for output x is floor((2*x+1)/5); seek only

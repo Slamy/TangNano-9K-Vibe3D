@@ -1,3 +1,4 @@
+`include "rtl/render_config.svh"
 `timescale 1ns / 1ps
 // Portable core. Only clocks and physical TMDS serialization are board specific.
 module video_core #(parameter UART_BAUD=3000000) (
@@ -36,6 +37,8 @@ module video_core #(parameter UART_BAUD=3000000) (
     reg job_generation;
     reg line_start;
     wire render_busy, render_done, write_valid, write_pair;
+    wire line_clipped;
+    reg clipped_render;
     wire [ 9:0] write_x;
     wire [15:0] write_color;
     wire [15:0] cycles;
@@ -57,14 +60,15 @@ module video_core #(parameter UART_BAUD=3000000) (
         .uart_rx(uart_rx),.uart_tx(uart_tx),.descriptor_address(descriptor_address),
         .descriptor_data(descriptor_data),.renderer_busy(render_busy),.bin_address(bin_address),.bin_data(bin_data),
         .background(background),.texture_write(texture_write),.texture_address(texture_address),
-        .texture_data(texture_data),.measured_max(max_cycles),.deadline_error(error_render || pixel_fault_sync[1]));
+        .texture_data(texture_data),.measured_max(max_cycles),.deadline_error(error_render || pixel_fault_sync[1]),.scanline_clipped(clipped_render));
     renderer draw (
+
         .clk(render_clk),.reset(reset_render),.line_start(line_start),.line_y(job_y),
         .background(background),.descriptor_address(descriptor_address),.descriptor(descriptor_data),.descriptor_read(descriptor_read),.bin_read(bin_read),
         .bin_address(bin_address),.bin_data(bin_data),.texture_write(texture_write),
         .texture_address(texture_address),.texture_data(texture_data),
         .busy(render_busy),.done(render_done),.write_valid(write_valid),.write_x(write_x),
-        .write_color(write_color),.write_pair(write_pair),.cycles(cycles),.max_cycles(max_cycles));
+        .write_color(write_color),.write_pair(write_pair),.cycles(cycles),.max_cycles(max_cycles),.clipped(line_clipped));
     always @(posedge render_clk) begin
         if (write_valid) begin
             if (job_y[0]) begin
@@ -84,6 +88,7 @@ module video_core #(parameter UART_BAUD=3000000) (
             ready_toggle <= 0;
             line_start <= 0;
             error_render <= 0;
+            clipped_render <= 0;
             job_y <= 0;
             job_generation <= 0;
             ready_y <= 0;
@@ -107,7 +112,8 @@ module video_core #(parameter UART_BAUD=3000000) (
                 ready_y <= job_y;
                 ready_generation <= job_generation;
                 ready_toggle <= ~ready_toggle;
-                if (cycles >= 1800) error_render <= 1;
+                if(line_clipped) clipped_render<=1;
+                if (cycles >= `VIBE3D_LINE_COMPLETE_LIMIT) error_render <= 1;
             end
         end
     end

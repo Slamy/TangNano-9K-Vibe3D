@@ -20,6 +20,7 @@ FEATURE_ATLAS = 16
 FEATURE_GOURAUD = 32
 FEATURE_WRAP = 64
 FEATURE_STREAM = 128
+FEATURE_SCANLINE_CUTOFF = 256
 FRAME_STREAM = 0x16
 MAX_FRAME_PAYLOAD = 8192
 DRAW_PREPARED = 0x14
@@ -625,7 +626,7 @@ class Client:
         generation, flags, count, predicted, line, measured, fault, errors = struct.unpack_from('<HBBHHHBH',result,1)
         return dict(generation=generation, flags=flags, staged_triangles=count,
                     predicted_max=predicted,busiest_line=line,measured_max=measured,
-                    deadline_error=bool(fault),protocol_errors=errors)
+                    deadline_error=bool(fault&1),scanline_clipped=bool(fault&2),protocol_errors=errors)
 
 
 def image_texture(path: str) -> bytes:

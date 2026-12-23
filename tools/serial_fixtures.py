@@ -299,8 +299,8 @@ def main():
     command(DRAW_TRIANGLES,records[0],status=4)
     command(PRESENT,status=3)
     command(ABORT_SCENE)
-    scene([tri(100,100,.2,0)]*32,status=6)
-    command(GET_STATUS,capture='build/serial_64.rgb565')
+    scene([tri(100,100,.2,0)]*32,name='overloaded')
+    command(GET_STATUS,capture='build/serial_overloaded.rgb565')
     # Invalid attributes poison the staged scene, preventing partial presentation.
     command(BEGIN_SCENE,b'\0\0')
     record=bytearray(pack_triangles(mapped([tri(0,0,.2,0)]))[0]); struct.pack_into('<I',record,6,0)

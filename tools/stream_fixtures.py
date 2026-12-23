@@ -94,9 +94,11 @@ def main():
     for i in range(3):
         p=payload(s);generation+=1
         command(FRAME_STREAM,p,limit_ms=17 if i else 0)
-    # Over-budget rejection still uses the cycle-exact validator.
+    # Overloaded scenes commit; scanout truncates unfinished work safely.
     tri=Triangle((Vertex(100,100,.2,0,0),Vertex(180,100,.16,1,0),Vertex(100,160,.18,0,1)))
-    command(FRAME_STREAM,payload(prepare_scene([tri]*32)),6)
+    overloaded=prepare_scene([tri]*32)
+    p=payload(overloaded);generation+=1
+    command(FRAME_STREAM,p);base=overloaded
     # All descriptor RAM banks, reordered source indices including index 63.
     tiny=[Triangle((Vertex(4+i%8*28,4+i*7,.2,0,0),Vertex(24+i%8*28,4+i*7,.198,1,0),Vertex(4+i%8*28,9+i*7,.199,0,1)),cache_key=i) for i in range(64)]
     for ts in (tiny,list(reversed(tiny))):

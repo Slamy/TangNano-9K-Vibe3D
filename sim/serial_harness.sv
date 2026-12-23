@@ -10,7 +10,7 @@ module serial_harness (
     output wire [8:0] rendered_y,
     output wire render_done, prep_during_draw, fetch_during_prepare, three_stage_overlap,
     output wire [31:0] command_state,
-    output wire request_ready,reply_ready
+    output wire request_ready,reply_ready,scanline_clipped
 );
 `ifdef VIBE3D_DSP_MODEL
     GSR GSR(.GSRI(1'b1));
@@ -32,4 +32,5 @@ module serial_harness (
     // Simulation-only timing taps; the synthesized FPGA interface is unchanged.
     assign request_ready=core.commands.link.request_valid;
     assign reply_ready=core.commands.reply_start;
+    assign scanline_clipped=core.clipped_render;
 endmodule

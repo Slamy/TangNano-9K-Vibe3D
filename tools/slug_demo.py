@@ -38,7 +38,7 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True,floor_scale=1.):
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
         self.lighting=lighting
@@ -46,6 +46,8 @@ class Slug:
         self.shading=shading
         if not math.isfinite(floor_repeat) or floor_repeat<0: raise ValueError('floor repeat must be finite and nonnegative')
         self.floor_repeat=floor_repeat
+        if not math.isfinite(floor_scale) or floor_scale<=0: raise ValueError('floor scale must be finite and positive')
+        self.floor_scale=floor_scale
         self.light_direction=tuple(light_direction)
         if not math.isfinite(light_speed): raise ValueError('light speed must be finite')
         self.light_speed=light_speed
@@ -135,8 +137,12 @@ class Slug:
             for i in range(1,len(polygon)-1):
                 vertices=tuple(Vertex(x,y,q,uq/q,vq/q,gain) for x,y,q,uq,vq,gain in (polygon[0],polygon[i],polygon[i+1]))
                 triangles.append(Triangle(vertices,texture,key,color=color,light=light,gouraud=vertex_lights is not None,wrap=wrap,cache_key=(*cache_key,i-1) if cache_key is not None else None))
-        ground=np.array([[-14,-9,0],[4,-9,0],[4,9,0],[-14,9,0]],dtype=float)/deform
-        ground_uv=[(u*self.floor_repeat,v*self.floor_repeat) if self.floor_repeat else atlas_uv(u,v,*GRASS_RECT)
+        ground=np.array([[-9,-9,0],[9,-9,0],[9,9,0],[-9,9,0]],dtype=float)*self.floor_scale
+        ground[:,0]-=5
+        ground/=deform
+        # Keep the grass anchored in world space as the ground grows.
+        uv_offset=(1-self.floor_scale)/2
+        ground_uv=[((u*self.floor_scale+uv_offset)*self.floor_repeat,(v*self.floor_scale+uv_offset)*self.floor_repeat) if self.floor_repeat else atlas_uv(u,v,*GRASS_RECT)
                    for u,v in ((0,0),(1,0),(1,1),(0,1))]
         for face in ((0,1,2),(0,2,3)):
             emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform,seconds),wrap=GRASS_RECT if self.floor_repeat else None,cache_key=('ground',face))
@@ -343,7 +349,8 @@ def main(argv=None):
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
     parser.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='scene size; default .60 leaves scanline headroom'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
-    parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions across each floor axis; 0 disables wrapping (default 4)')
+    parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions per original 18-unit floor width; 0 disables wrapping (default 4)')
+    parser.add_argument('--floor-scale',type=float,default=1.,help='ground width multiplier; 4 gives a 72-unit floor (default 1)')
     parser.add_argument('--shading',choices=('flat','gouraud'),default='gouraud',help='body shading; default smooth vertex lighting')
     parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='ambient/diffuse lighting on body and ground (default on)')
     parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='initial world-space direction toward the light; +X head, +Z up')
@@ -363,7 +370,7 @@ def main(argv=None):
     if args.profile_csv: args.profile=True
     if not math.isfinite(args.eye_light_hz) or args.eye_light_hz<0: parser.error('eye light update rate must be finite and nonnegative')
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting)
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting,floor_scale=args.floor_scale)
     except ValueError as error:
         parser.error(str(error))
     slug.appendage_lod=args.appendage_lod
@@ -443,11 +450,12 @@ def main(argv=None):
                         if profile_csv: profile_csv.writerow(sample)
                     frames+=1
                     if time.monotonic()-last>=2:
-                        now=time.monotonic(); print(f'{frames/(now-last):.1f} scene updates/s; {result["cycles"]}/2000 clocks; body LOD {lod}; HDMI 60 Hz')
+                        now=time.monotonic(); print(f'{frames/(now-last):.1f} scene updates/s; estimated {result["cycles"]} clocks; body LOD {lod}; HDMI 60 Hz')
                         if samples:
                             print_profile(samples); samples.clear()
                             if profile_csv: csv_file.flush()
                             current=client.status()
+                            if current.get('scanline_clipped'): print('Scanline clipping observed since reset')
                             print('Protocol errors since start:',(current['protocol_errors']-initial_errors)&65535)
                         frames=0; last=now
             except KeyboardInterrupt: pass

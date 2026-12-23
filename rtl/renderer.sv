@@ -1,3 +1,4 @@
+`include "rtl/render_config.svh"
 `timescale 1ns / 1ps
 module renderer #(parameter BUDGET_ONLY=0) (
     input wire clk,
@@ -20,7 +21,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
     output wire [15:0] write_color,
     output wire write_pair,
     output reg [15:0] cycles,
-    output reg [15:0] max_cycles
+    output reg [15:0] max_cycles,
+    output reg clipped
 );
     localparam RENDER_WIDTH=640;
     reg [1:0] texture_id;
@@ -64,6 +66,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [4:0] fetch_tag1,fetch_tag2,fetch_tag3;
     localparam PF_IDLE=0, PF_SCAN=1, PF_READ=2, PF_READY=3,PF_BIN_WAIT=4,PF_BIN_CAPTURE=5,PF_BIN_SETTLE=6;
     reg [2:0] fetch_state;
+    wire cutoff=!BUDGET_ONLY && busy && cycles>=`VIBE3D_LINE_ISSUE_LIMIT;
     wire take_descriptor=state[2] && fetch_state==PF_READY;
     assign descriptor_read=fetch_state==PF_READ && fetch_issuing;
     assign bin_read=state[22] || state[23] || state[24] || fetch_state==PF_BIN_WAIT || fetch_state==PF_BIN_SETTLE || fetch_state==PF_BIN_CAPTURE;
@@ -72,11 +75,13 @@ module renderer #(parameter BUDGET_ONLY=0) (
     always @(posedge clk) begin
         fetched_data<=descriptor;
         fetch_tag1<=fetch_word; fetch_tag2<=fetch_tag1; fetch_tag3<=fetch_tag2;
-        if(reset || fetch_state!=PF_READ) fetch_valid<=0;
+        if(reset || cutoff || fetch_state!=PF_READ) fetch_valid<=0;
         else fetch_valid<={fetch_valid[1:0],fetch_issuing};
         if(reset) begin
             fetch_state<=PF_IDLE;fetch_group<=0; fetch_mask<=0; fetch_base<=0;
             fetch_word<=0; fetch_issuing<=0; fetch_exhausted<=0;
+        end else if(cutoff) begin
+            fetch_state<=PF_IDLE;fetch_issuing<=0;fetch_exhausted<=1;
         end else if(line_start && !busy) begin
             fetch_group<=0;fetch_state<=PF_IDLE;
         end else if(state[24]) begin
@@ -220,7 +225,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     wire signed [31:0] span_accum[0:2];
     reg signed [31:0] span_gx[0:2];
     wire span_ready=!clear_active && !span_active && span_cooldown==0;
-    wire dispatch=state[19] && span_ready;
+    wire dispatch=state[19] && span_ready && !cutoff;
     generate for(genvar a=0;a<3;a=a+1) begin: span_attributes
         reg signed [31:0] value;
         always @(posedge clk) begin
@@ -235,7 +240,10 @@ module renderer #(parameter BUDGET_ONLY=0) (
             span_cooldown<=0;
         end else begin
             if(span_cooldown!=0) span_cooldown<=span_cooldown-1'b1;
-            if(dispatch) begin
+            if(cutoff && span_active) begin
+                span_active<=0;
+                span_cooldown<=12;
+            end else if(dispatch) begin
                 span_active<=1;
                 span_x<=xmin;
                 span_end<=xmax;
@@ -365,7 +373,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
         .reset(reset),
         .clear(clearing),
         .clear_x(clear_x),
-        .valid(span_active),
+        .valid(span_active && !cutoff),
         .x(span_x),
         .face(span_face),
         .solid(span_solid),.base_color(span_color),.light_gain(span_light),
@@ -391,6 +399,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
             state <= ST_0;
             busy <= 0;
             done <= 0;
+            clipped <= 0;
 
              texture_id<=0; color_key<=0;
             cycles <= 0;
@@ -410,6 +419,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
 
                     if (line_start) begin
                         busy <= 1;
+                        clipped <= 0;
                         y <= line_y;
                                     cycles <= 0;
                          state <= ST_BIN1;
@@ -586,10 +596,20 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     end
                     default: begin end
                 endcase
+            // Abandon unfinished preparation and stop an active span. The
+            // normal final state waits for all previously issued writes.
+            if(cutoff) begin
+                if(!state[20] || span_active) clipped<=1;
+                state<=ST_25;
+                // Preserve ST_25's completed transition once the shader drains.
+                if(state[20] && span_ready) state<=ST_0;
+            end
         end
     end
     // synthesis translate_off
     always @(posedge clk) begin
+        if(!reset && !busy && shader_write)
+            $fatal(1,"shader write after line completion");
         if (!reset && clearing && (span_active || span_cooldown!=0))
             $fatal(1,"clearing before the previous span drained");
     end
