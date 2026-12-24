@@ -10,7 +10,7 @@ from pathlib import Path
 import statistics
 import time
 
-from demo_timing import uses_ack_pacing
+from demo_timing import uses_ack_pacing, usb_latency_timer
 from frame_codec import prepare_transfer, transfer_payload
 from serial_demo import clip_polygon
 from vibe3d import (BAUD, RENDER_WIDTH, MAX_PRIMITIVES, Client, Fog, PreparedScene,
@@ -220,18 +220,20 @@ def print_profile(samples):
     print(f'Timing averages (ms): prepare {avg("prepare_ms"):.2f} '
           f'(CPU {avg("prepare_cpu_ms"):.2f}, pack {avg("pack_ms"):.2f}, '
           f'exposed wait {avg("prepare_wait_ms"):.2f}); '
-          f'submit {avg("submit_ms"):.2f}; request wire {avg("wire_min_ms"):.2f}; '
-          f'ACK wait {avg("ack_wait_ms"):.2f}; TX {avg("tx_bytes"):.0f} B; '
+          f'submit {avg("submit_ms"):.2f} (CPU {avg("submit_cpu_ms"):.2f}, '
+          f'packet {avg("packet_ms"):.2f}, patch fallback {avg("encode_ms"):.2f}); '
+          f'request wire {avg("wire_min_ms"):.2f}; write {avg("write_ms"):.2f}; '
+          f'ACK wait {avg("ack_wait_ms"):.2f}; reads {avg("read_calls"):.1f}; TX {avg("tx_bytes"):.0f} B; '
           f'retries {avg("retries"):.2f}; transport {samples[-1].get("transport", "legacy")}')
 
 
-def benchmark(tunnel):
+def benchmark(tunnel, fps=60):
     import json
     from slug_fixtures import budget_bound
     from vibe3d import pack_triangles
     base = None; times = []; sizes = []; counts = []; costs = []; visible = []
     for i in range(720):
-        seconds = i/60
+        seconds = i/fps
         frame = prepare_frame(tunnel, seconds, base, i)
         sizes.append(len(encode_packet(FRAME_STREAM, i, transfer_payload(frame.transfer)))+1)
         times.append(frame.prepare_ms); counts.append(len(frame.scene.records)); visible.append(frame.visible_primitives)
@@ -242,11 +244,13 @@ def benchmark(tunnel):
                   mean_prepare_ms=statistics.mean(times), max_prepare_ms=max(times),
                   mean_steady_bytes=statistics.mean(sizes[1:]), max_steady_bytes=max(sizes[1:]),
                   keyframe_bytes=sizes[0], worst_estimated_clocks=max(costs)[0],
-                  worst_seconds=max(costs)[1], speed=tunnel.speed, segments=tunnel.segments,
+                  worst_seconds=max(costs)[1], speed=tunnel.speed, segments=tunnel.segments, sample_fps=fps,
                   excludes='USB and FPGA ACK scheduling; budget is an estimate, not RTL timing')
     out = Path('build/tunnel'); out.mkdir(parents=True, exist_ok=True)
-    (out/'benchmark.json').write_text(json.dumps(report, indent=2)+'\n')
-    print(f'720 frames / 12 seconds; {min(visible)}–{max(visible)} visible triangles; '
+    # Keep dense/adaptive-cadence runs separate from the documented default.
+    name = 'benchmark.json' if tunnel.segments == CELLS and fps == 60 else f'benchmark-{tunnel.segments}-{fps:g}fps.json'
+    (out/name).write_text(json.dumps(report, indent=2)+'\n')
+    print(f'720 frames / {720/fps:g} seconds at {fps:g} FPS; {min(visible)}–{max(visible)} visible triangles; '
           f'{min(counts)}–{max(counts)} descriptor slots')
     print(f'Preparation + patch: mean {statistics.mean(times):.2f} ms; max {max(times):.2f} ms')
     print(f'Steady stream: mean {statistics.mean(sizes[1:]):.0f} B; max {max(sizes[1:])} B; '
@@ -276,7 +280,7 @@ def main(argv=None):
     except ValueError as error: p.error(str(error))
     if args.preview:
         tunnel.preview(args.preview, args.seconds); print(f'Wrote {args.preview}'); return
-    if args.benchmark: benchmark(tunnel); return
+    if args.benchmark: benchmark(tunnel, args.fps); return
     with Client(args.port, args.baud, transport=args.transport) as client:
         first = prepare_frame(tunnel, args.seconds)
         required = 80 if tunnel.segments == 4 else 64
@@ -285,8 +289,16 @@ def main(argv=None):
         if client.get_features() & first.scene.features != first.scene.features:
             raise RuntimeError('Tunnel requires atlas wrapping and Gouraud lighting; update the FPGA bitstream')
         print('Connected:', client.capabilities, 'transport:', client.transport_name)
+        if args.profile:
+            port = getattr(getattr(client, 'serial', None), 'port', args.port)
+            latency = usb_latency_timer(port)
+            if latency is not None:
+                print(f'USB serial latency timer: {latency} ms (driver setting; read only)')
         client.upload_atlas(*tunnel.atlas())
         initial = client.status(); stream = client.transport_name == 'stream'
+        if args.profile:
+            print(f'Peak before first tunnel frame: {initial["measured_max"]}/2000 clocks '
+                  '(since FPGA reset; the demo does not clear this counter)')
         start = last = time.monotonic(); frames = 0; pending = None; samples = []; period = 1/args.fps
         with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context('spawn'),
                                  initializer=init_worker, initargs=(tunnel,)) as worker:

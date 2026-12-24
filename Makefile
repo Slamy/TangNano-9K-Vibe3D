@@ -188,3 +188,19 @@ build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py 
 tunnel: tunnel-host build/tunnel/final/scene.commands build/tunnel/peak/scene.commands build/serial_obj/Vserial_harness
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/tunnel/final/scene.commands --profile --max-cycles=1800; done | tee build/tunnel/final/rtl-test.log
 	build/serial_obj/Vserial_harness 7 build/tunnel/peak/scene.commands --profile --max-cycles=1800 | tee build/tunnel/peak/rtl-test.log
+
+.PHONY: tunnel-dense
+build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+	$(PYTHON) tools/tunnel_fixtures.py --segments 4
+tunnel-dense: tunnel-host build/tunnel/dense/scene.commands build/serial_obj/Vserial_harness
+	build/serial_obj/Vserial_harness 7 build/tunnel/dense/scene.commands --profile --max-cycles=1800 | tee build/tunnel/dense/rtl-test.log
+
+.PHONY: uart4m-unit
+build/uart4m_obj/Vuart4m: rtl/uart.sv sim/uart4m.sv | build
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal --top-module uart4m --Mdir build/uart4m_obj rtl/uart.sv sim/uart4m.sv > build/uart4m_compile.log 2>&1
+uart4m-unit: build/uart4m_obj/Vuart4m
+	$< | tee build/uart4m_test.log
+
+.PHONY: gowin-4m
+gowin-4m: $(ASSETS)
+	GOWIN_HOME="$(GOWIN_HOME)" $(PYTHON) tools/build_uart4m.py

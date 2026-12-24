@@ -527,7 +527,10 @@ class Client:
             if len(candidates) != 1:
                 raise ValueError('specify --port; candidates: ' + ', '.join(p.device for p in list_ports.comports()))
             port = candidates[0]
-        self.serial = serial.Serial(port, baud, timeout=0.05, write_timeout=timeout)
+        # Sipeed BL702 experimental firmware maps 10400 to 4 Mbaud.
+        # Only the explicitly selected 4 Mbaud mode uses this bridge request.
+        bridge_baud = 10400 if baud == 4_000_000 else baud
+        self.serial = serial.Serial(port, bridge_baud, timeout=0.05, write_timeout=timeout)
         self.timeout, self.retries, self.sequence = timeout, retries, 0
         self._features = None
         try:

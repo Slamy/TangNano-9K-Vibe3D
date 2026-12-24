@@ -11,6 +11,16 @@ from vibe3d import *
 from serial_demo import cube, clip_polygon
 
 class ProtocolTests(unittest.TestCase):
+    def test_experimental_4m_uses_bl702_remapped_request(self):
+        hello=bytes((0,1,80,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,4000000,1960,2000)
+        port=Mock();port.port='test'
+        serial_factory=Mock(return_value=port)
+        with patch.dict(sys.modules,{'serial':Mock(Serial=serial_factory)}), \
+             patch.object(Client,'command',return_value=hello):
+            with Client('test',baud=4000000) as client:
+                self.assertEqual(client.capabilities['baud'],4000000)
+        serial_factory.assert_called_once_with('test',10400,timeout=.05,write_timeout=2.)
+
     def test_client_initializes_bridge_framing_before_first_hello(self):
         class Port:
             port='test'

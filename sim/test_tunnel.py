@@ -7,6 +7,7 @@ import multiprocessing
 from pathlib import Path
 import random
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -15,9 +16,23 @@ from atlas import decode
 from frame_codec import bins_image, decode_transfer, transfer_payload
 from tunnel_demo import Tunnel, SPACING, SPEED, NEAR, prepare_frame, init_worker, worker_frame, main
 from vibe3d import RENDER_WIDTH, pack_triangles
+from demo_timing import usb_latency_timer
 
 
 class TunnelTests(unittest.TestCase):
+    def test_usb_timer_diagnostic_resolves_alias_without_changing_setting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); timer = root/'sysfs/ttyUSB7/latency_timer'
+            timer.parent.mkdir(parents=True); timer.write_text('16\n')
+            device = root/'ttyUSB7'; device.touch()
+            alias = root/'serial-alias'; alias.symlink_to(device)
+            self.assertEqual(usb_latency_timer(alias, root/'sysfs'), 16)
+            self.assertEqual(timer.read_text(), '16\n')
+            timer.write_text('not a timer')
+            self.assertIsNone(usb_latency_timer(alias, root/'sysfs'))
+            self.assertIsNone(usb_latency_timer(None, root/'sysfs'))
+            self.assertIsNone(usb_latency_timer(root/'missing', root/'sysfs'))
+
     def test_animation_clipping_and_stream_roundtrips(self):
         model = Tunnel(); base = None; seen = []; sizes = []
         for i in range(720):

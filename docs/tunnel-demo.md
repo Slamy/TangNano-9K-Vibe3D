@@ -80,3 +80,46 @@ are excluded from that steady-state rate. Real USB/PC scheduling and board
 behavior still require a live run. Results are saved in
 `build/tunnel/results.json`; an animated preview is in
 `build/tunnel/flythrough.gif`.
+
+## Dense-mode transfer limits and USB latency
+
+```sh
+python3 tools/tunnel_demo.py --segments 4 --benchmark --fps 45
+make tunnel-dense
+```
+
+For benchmarking, `--fps` selects the interval between sampled animation poses.
+It does not measure live update rate. Nondefault results are saved separately,
+for example `build/tunnel/benchmark-4-45fps.json`, preserving the default report.
+A 720-frame dense run sampled at 45 FPS averaged 4,438 request bytes (14.79 ms
+at 3 Mbaud), peaking at 5,872 bytes (19.57 ms). Some dense updates therefore
+cannot fit one 16.67 ms refresh interval even with ideal USB delivery. Dense
+RTL checks cover another 22,080 lines and nine reference images, with a tested
+1,459-clock peak; they do not include USB/PC scheduling.
+
+The live profile separates preparation from submission. Preparation runs in
+the worker: only its exposed wait adds directly to the serial loop. For example,
+22.60 ms submission plus 0.03 ms exposed wait predicts 44.2 updates/s. ACK wait
+starts when `write()` returns, which can happen before the UART finishes sending;
+do not add ACK wait to the wire estimate. The profile now includes submission
+CPU time, packet construction, fallback patch encoding, serial write time and
+read count. It also reports the rendering peak before the first tunnel frame,
+since that FPGA counter is cumulative and may describe an earlier demo.
+
+On Linux, profiling reads the USB serial driver's `latency_timer` if available,
+including when the port is specified through a `/dev/serial/` alias. This is
+read only. A 16 ms timer was confirmed on the development PC's ttyUSB1; short
+ACK delivery is a possible contributor to missed submission windows. The
+[Linux FTDI driver](https://codebrowser.dev/linux/linux/drivers/usb/serial/ftdi_sio.c.html#1640)
+defines this setting in milliseconds. Compare the same live run with 1 ms:
+
+```sh
+printf '1\n' | sudo tee /sys/bus/usb-serial/devices/ttyUSB1/latency_timer
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --profile --segments 4 --duration 10
+```
+
+The write needs root because sysfs controls the driver. This changes neither
+baud rate nor FPGA configuration; it may reset when USB is reconnected. Restore
+the previous value with the same command using `16`. The live comparison is
+needed to confirm whether this bridge implements the latency request and how
+much it improves the measured update rate.

@@ -13,10 +13,13 @@ import serial_fixtures as reference
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--peak-only', action='store_true', help='sample the default benchmark peak at 11.25 seconds')
+    p.add_argument('--segments', type=int, choices=(3, 4), default=3)
     args = p.parse_args()
-    out = Path('build/tunnel/peak' if args.peak_only else 'build/tunnel/final')
+    name = 'peak' if args.peak_only else 'final'
+    if args.segments == 4: name = 'dense-peak' if args.peak_only else 'dense'
+    out = Path('build/tunnel')/name
     out.mkdir(parents=True, exist_ok=True)
-    model = Tunnel(); reference.ATLAS = decode(*model.atlas())
+    model = Tunnel(segments=args.segments); reference.ATLAS = decode(*model.atlas())
     lines = []; generation = 0; sequence = 0; base = None
     def command(op, body=b'', capture='-', tag='startup'):
         nonlocal sequence
@@ -35,7 +38,9 @@ def main():
             # padding must have no effect on scanout or depth.
             reference.raster(pack_triangles(chosen.triangles(seconds)), BACKGROUND).astype('<u2').tofile(capture)
         command(FRAME_STREAM, transfer_payload(result.transfer), capture, tag); base = result.scene
-    windows = (11.25,) if args.peak_only else (0., SPACING/SPEED, 4.3, 15.7)
+    windows = (11.25,) if args.peak_only else (0., model.spacing/model.speed, 4.3, 15.7)
+    if args.segments == 4 and not args.peak_only:
+        windows = (0., model.spacing/model.speed, 4.3, 7.5, 10.5, 15.7)
     for window, seconds in enumerate(windows):
         frame(seconds-1/60, tag=f'warmup:{window}:{seconds-1/60:.6f}')
         for i in range(3):
@@ -43,12 +48,12 @@ def main():
             frame(t, f'window{window}' if i == 2 else None, f'sample:{window}:{t:.6f}')
     if not args.peak_only:
         for index, offset in enumerate((-.00001, 0., .00001)):
-            frame(SPACING/SPEED+offset, f'crossing{index}')
-        frame(0., 'detailed', variant=Tunnel(segments=4))
+            frame(model.spacing/model.speed+offset, f'crossing{index}')
+        if args.segments == 3: frame(0., 'detailed', variant=Tunnel(segments=4))
     command(GET_STATUS)
     (out/'scene.commands').write_text('\n'.join(lines)+'\n')
-    print(f'{len(lines)} commands; {len(windows)} flythrough windows; '
-          f'{1 if args.peak_only else 8} reference captures')
+    captures = len(windows) + (0 if args.peak_only else 3+int(args.segments == 3))
+    print(f'{len(lines)} commands; {len(windows)} flythrough windows; {captures} reference captures')
 
 
 if __name__ == '__main__': main()
