@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Animated PS1Slug showcase over UART, or an offline --preview image."""
 import argparse
+from demo_timing import uses_ack_pacing
 import csv
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
@@ -327,12 +328,6 @@ def print_profile(samples):
     if samples[-1].get('transport')=='legacy':
         print(f'Legacy commands (ms): BEGIN {average("begin_ms"):.2f}; DRAW {average("draw_ms"):.2f}; '
               f'BINS {average("bins_ms"):.2f}; PRESENT {average("present_ms"):.2f}')
-
-def uses_ack_pacing(fps,stream,pacing):
-    # A successful streamed ACK follows a VBlank commit. It already limits
-    # updates to HDMI refresh; adding a second 60 Hz timer can miss a VBlank.
-    return pacing=='auto' and stream and fps>=60
-
 
 PROFILE_COLUMNS=('seconds','scene_seconds','generation','cycles','lod','transport','primitives',
                  'prepare_ms','prepare_cpu_ms','geometry_ms','pack_ms','patch_ms','prepare_wait_ms',

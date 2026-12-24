@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """64-triangle Gouraud landscape, streamed to the existing Tang Nano bitstream."""
 import argparse
+from demo_timing import uses_ack_pacing
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 import math
@@ -220,7 +221,7 @@ def main(argv=None):
                         raise RuntimeError(f'{error}; All triangles retained. Try --scale {terrain.scale*.95:.3f}') from error
                     if stream and result['generation']!=expected:
                         pending.cancel();pending=None
-                    if not (stream and args.fps>=60): time.sleep(max(0,period-(time.monotonic()-tick)))
+                    if not uses_ack_pacing(args.fps,stream): time.sleep(max(0,period-(time.monotonic()-tick)))
                     if args.profile:
                         samples.append(dict(client.last_profile,prepare_ms=frame.prepare_ms,
                                             prepare_cpu_ms=frame.cpu_ms,prepare_wait_ms=wait_ms))

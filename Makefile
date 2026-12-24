@@ -63,6 +63,7 @@ host: | build
 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
 	$(PYTHON) sim/test_stream.py > build/stream_host_test.log 2>&1
 	$(PYTHON) sim/test_pipeline_profile.py > build/pipeline_profile_test.log 2>&1
+	$(PYTHON) sim/test_serial_demo.py > build/serial_demo_host_test.log 2>&1
 	$(PYTHON) sim/test_host.py > build/host_test.log 2>&1
 serial: build/serial.commands build/serial-quick.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness | tee build/serial_test.log

@@ -22,8 +22,11 @@ The default UART setting is **3,000,000 baud, 8N1**, without hardware flow contr
 
 ```sh
 python3 tools/serial_demo.py --port /dev/ttyUSB1 --duration 20
+python3 tools/serial_demo.py --port /dev/ttyUSB1 --duration 10 --profile
 python3 tools/serial_demo.py --port /dev/ttyUSB1 --texture first.png --texture second.png --texture third.png
 ```
+
+At the default 60 FPS, the cube uses VBlank ACKs for pacing on streaming firmware, sharing the pacing rule with the slug and terrain demos. `--profile` reports preparation, patch encoding, wire time, ACK waits and host sleep. Use `--pacing host` to compare the previous timer, or `--transport legacy` to compare protocols. Lower requested frame rates retain host pacing.
 
 The cube demo packs up to three 64×64 images into atlas regions and quantizes their shared palette on the host. The demo prints actual scene updates per second and rendering cost. Animation uses elapsed time. **HDMI refresh remains 60 Hz; scene update rate depends on serial bandwidth, triangle count, validation and USB latency.** At 8N1, 3 Mbaud carries at most 300,000 bytes/s before protocol overhead; 64 prepared triangles require 6,144 descriptor bytes plus 484 bytes for bin uploads. With legacy transport, a 44-primitive scene carries about 4.7 KB of descriptors and bins, taking at least 15.7 ms on the wire at 3 Mbaud, versus 47 ms at 1 Mbaud; command acknowledgements, descriptor upload, validation and vertical-blank waiting add to that. The most recently accepted scene is redrawn between updates. The new streaming transport reduces this traffic with lossless patches and one acknowledgement per frame; `Client` selects it automatically when the FPGA advertises feature bit 7.
 
