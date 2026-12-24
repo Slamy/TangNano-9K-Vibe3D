@@ -7,7 +7,7 @@ VVP ?= vvp
 YOSYS ?= yosys
 JOBS ?= 4
 GOWIN_HOME ?= /opt/GOWIN/IDE
-CORE = rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
+CORE = rtl/depth_line_ram.sv rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
 VIDEO = $(CORE) rtl/video_core.sv
 RTL = $(VIDEO) rtl/tmds_encoder.sv rtl/hdmi_tx.sv rtl/reset_control.sv rtl/top.sv
 ASSETS = assets/atlas.hex assets/palette.hex $(addprefix assets/atlas_,$(addsuffix .hex,0 1 2 3 4)) assets/sine.hex assets/reciprocal.hex assets/texture.hex assets/textures.hex assets/texture_0.hex assets/texture_1.hex assets/texture_2.hex
@@ -21,8 +21,9 @@ $(ASSETS) &: tools/gen_assets.py tools/atlas.py
 	$(PYTHON) tools/gen_assets.py
 build:
 	mkdir -p build
-build/units: sim/units.sv rtl/divider.sv rtl/fragments.sv rtl/tmds_encoder.sv $(ASSETS) | build
-	$(IVERILOG) -g2012 -s units -o $@ rtl/divider.sv rtl/fragments.sv rtl/tmds_encoder.sv sim/units.sv > build/unit_compile.log 2>&1
+build/units: rtl/render_config.svh sim/units.sv rtl/divider.sv rtl/depth_line_ram.sv rtl/fragments.sv rtl/tmds_encoder.sv build/gowin-depth-model.v $(ASSETS) | build
+	$(IVERILOG) -g2012 -s units -o $@ rtl/divider.sv rtl/depth_line_ram.sv rtl/fragments.sv rtl/tmds_encoder.sv sim/units.sv build/gowin-depth-model.v > build/unit_compile.log 2>&1
+
 units: build/units
 	$(VVP) $<
 build/serializer: sim/serializer.sv $(GOWIN_HOME)/simlib/gw1n/prim_sim.v | build
@@ -53,6 +54,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lightin
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_capacity.py > build/capacity_host_test.log 2>&1
 	$(PYTHON) sim/test_dither.py > build/dither_host_test.log 2>&1
 	$(PYTHON) sim/test_vertex_colors.py > build/vertex_colors_host_test.log 2>&1
 	$(PYTHON) sim/test_terrain.py > build/terrain_host_test.log 2>&1
@@ -77,7 +79,7 @@ gowin: $(ASSETS)
 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
 program:
 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
-test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit dither-unit cutoff lint
+test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit dither-unit depth-ram capacity cutoff lint
 clean:
 	rm -rf build impl
 
@@ -148,7 +150,28 @@ vertex-colors: build/serial_obj/Vserial_harness
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/vertex-colors/scene.commands --profile --max-cycles=1800; done | tee build/vertex-colors/rtl-test.log
 
 .PHONY: dither-unit
-build/dither_unit_obj/Vdither_unit: rtl/fragments.sv sim/dither_unit.sv $(ASSETS) | build
-	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-WIDTH --top-module dither_unit --Mdir build/dither_unit_obj rtl/fragments.sv sim/dither_unit.sv > build/dither_unit_compile.log 2>&1
+build/dither_unit_obj/Vdither_unit: rtl/depth_line_ram.sv rtl/fragments.sv sim/dither_unit.sv $(ASSETS) | build
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-WIDTH --top-module dither_unit --Mdir build/dither_unit_obj rtl/depth_line_ram.sv rtl/fragments.sv sim/dither_unit.sv > build/dither_unit_compile.log 2>&1
 dither-unit: build/dither_unit_obj/Vdither_unit
 	$< | tee build/dither_unit_test.log
+
+.PHONY: depth-ram
+build/gowin-depth-model.v: tools/dsp_model.py $(GOWIN_HOME)/simlib/gw1n/prim_sim.v | build
+	$(PYTHON) tools/dsp_model.py $(GOWIN_HOME)/simlib/gw1n/prim_sim.v DPX9B > $@
+build/depth_line_obj/Vdepth_line_ram_test: rtl/depth_line_ram.sv sim/depth_line_ram_test.sv build/gowin-depth-model.v | build
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal -DVIBE3D_RAM_MODEL --top-module depth_line_ram_test --Mdir build/depth_line_obj rtl/depth_line_ram.sv sim/depth_line_ram_test.sv build/gowin-depth-model.v > build/depth_line_compile.log 2>&1
+depth-ram: build/depth_line_obj/Vdepth_line_ram_test
+	$< | tee build/depth_line_test.log
+
+.PHONY: capacity
+build/primitive80/scene.commands: tools/capacity_fixtures.py tools/terrain_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+	$(PYTHON) tools/capacity_fixtures.py
+capacity: build/serial_obj/Vserial_harness build/primitive80/scene.commands
+	$(PYTHON) sim/test_capacity.py
+	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/primitive80/scene.commands --profile --max-cycles=1800; done | tee build/primitive80/rtl-test.log
+
+.PHONY: native-capacity
+build/ram_serial_obj/Vserial_harness: Makefile build/render-config rtl/render_config.svh $(VIDEO) sim/serial.cpp sim/serial_harness.sv build/gowin-depth-model.v $(ASSETS) | build
+	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) -Wno-fatal -DVIBE3D_RAM_MODEL --top-module serial_harness --Mdir build/ram_serial_obj $(VIDEO) sim/serial_harness.sv build/gowin-depth-model.v $(CURDIR)/sim/serial.cpp > build/ram_serial_compile.log 2>&1
+native-capacity: build/ram_serial_obj/Vserial_harness build/primitive80/scene.commands
+	build/ram_serial_obj/Vserial_harness 7 build/primitive80/scene.commands --profile --max-cycles=1800 | tee build/primitive80/native-test.log

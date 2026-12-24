@@ -12,7 +12,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
     output wire [10:0] descriptor_address,
     output wire descriptor_read,bin_read,
     input wire [31:0] descriptor,
-    output wire [7:0] bin_address,
+    output wire [8:0] bin_address,
+    input wire large_scene,
     input wire [15:0] bin_data,
     output reg busy,
     done,
@@ -54,7 +55,8 @@ module renderer #(parameter BUDGET_ONLY=0) (
         assign prefetched[w]=prefetch_bits[w*32+:32];
     end endgenerate
     reg [15:0] fetch_mask;
-    reg [1:0] fetch_group;
+    reg [2:0] fetch_group;
+    reg [8:0] band_base;
     reg [10:0] fetch_base;
     reg [4:0] fetch_word;
     reg [31:0] fetched_data;
@@ -78,12 +80,17 @@ module renderer #(parameter BUDGET_ONLY=0) (
     assign descriptor_read=fetch_state==PF_READ && fetch_issuing;
     assign bin_read=state[22] || state[23] || state[24] || fetch_state==PF_BIN_WAIT || fetch_state==PF_BIN_SETTLE || fetch_state==PF_BIN_CAPTURE;
     assign descriptor_address=fetch_base+fetch_word;
-    assign bin_address={y[8:3],2'b00}+fetch_group;
+    // Compute the band stride once when accepting a line, before bin reads.
+    always @(posedge clk) if(line_start && !busy)
+        band_base<=large_scene ? {1'b0,line_y[8:3],2'b00}+{3'd0,line_y[8:3]} :
+            {1'b0,line_y[8:3],2'b00};
+    assign bin_address=band_base+fetch_group;
     // This buffer has no reset value: it is consumed only after a complete
     // descriptor arrives. Keep reset out of its 768-bit write-enable fanout;
-    // any final write on reset is discarded with the fetch control state.
+    // any final write on reset or cutoff is discarded with the fetch control
+    // state. Removing cutoff here also keeps it out of the wide enable fanout.
     always @(posedge clk)
-        if(fetch_state==PF_READ && fetch_valid[2] && !cutoff)
+        if(fetch_state==PF_READ && fetch_valid[2])
             prefetch_bits[fetch_tag3*32+:32]<=fetched_data;
     always @(posedge clk) begin
         fetched_data<=descriptor;
@@ -105,10 +112,10 @@ module renderer #(parameter BUDGET_ONLY=0) (
         end else case(fetch_state)
             PF_SCAN: begin
                 if(fetch_mask==0) begin
-                    if(fetch_group==3) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
+                    if(fetch_group==(large_scene ? 4 : 3)) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
                     else begin
                         fetch_group<=fetch_group+1'b1;
-                        fetch_base<=fetch_group==0 ? 11'd384 : (fetch_group==1 ? 11'd768 : 11'd1152);
+                        fetch_base<=fetch_group==0 ? 11'd384 : (fetch_group==1 ? 11'd768 : (fetch_group==2 ? 11'd1152 : 11'd1536));
                         fetch_state<=PF_BIN_WAIT;
                     end
                 end

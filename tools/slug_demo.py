@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import time
 import numpy as np
-from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene
+from vibe3d import MAX_PRIMITIVES, RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
 from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 from eye_lighting import SphereEyes, EyePaletteUpdates
@@ -240,7 +240,7 @@ class Slug:
             for face in pf:
                 # Solid black is opaque: it needs no color key or texture mask.
                 emit(pp[list(face)],[(0,0)]*3,None,color=0,cache_key=('pupil',side,appendage_lod,tuple(face)))
-        if len(triangles)>64: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
+        if len(triangles)>MAX_PRIMITIVES: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
         return self.fog.apply(triangles) if self.fog is not None else triangles
 
     def atlas(self,seconds=0.):

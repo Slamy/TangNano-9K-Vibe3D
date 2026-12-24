@@ -48,10 +48,15 @@ continue submitting their original scenes to the updated FPGA.
 
 ## Memory and performance
 
+The feature comparison below records the original 64-slot implementation.
+The current [80-primitive layout](primitive-capacity.md) retains these colour
+features with all 26 BSRAM blocks allocated. Its colour/gain delay uses a
+16×32 distributed RAM; the table below describes the earlier block-RAM delay.
+
 All 26 physical BSRAM blocks were already allocated, but spare capacity inside
 existing blocks and unused material fields make this addition possible:
 
-- Descriptors remain **24 × 32-bit words / 96 bytes**, with **64 primitives**
+- Descriptors remain **24 × 32-bit words / 96 bytes**, with **80 primitives**
   per scene and the same two-clock descriptor reads.
 - Untextured materials reuse their unused U/V origins, gradients and span
   accumulators for red/green. The existing scalar Gouraud plane carries blue.
@@ -70,7 +75,7 @@ existing blocks and unused material fields make this addition possible:
 | BSRAM | 26 | 26 | 26 |
 | DSP | 5.75 | 5.75 | 5.75 |
 
-The current placed 63 MHz build with dithering passes setup, hold, recovery,
+The original 64-slot placed 63 MHz build with dithering passes setup, hold, recovery,
 removal and pulse-width checks, with minimum setup slack +0.887 ns and estimated
 render Fmax 66.727 MHz.
 These are implementation estimates; the operating clock remains 63 MHz.

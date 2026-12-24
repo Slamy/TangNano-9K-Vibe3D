@@ -5,6 +5,8 @@ python3 tools/terrain_demo.py --port /dev/ttyUSB1 --profile
 ```
 
 The scene is an 8×4 grid of quads: **64 useful triangles sharing 45 vertices**.
+With the 80-slot bitstream, `--columns 10` selects 80 triangles sharing 55
+vertices. See [the capacity and RAM changes](primitive-capacity.md).
 Two travelling waves animate its height on a 12-second loop. A directional
 light sweeps around it every six seconds. Shared analytic vertex normals
 produce smooth ambient/diffuse Gouraud lighting, with 18% ambient illumination.

@@ -19,13 +19,23 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     input wire stream_pop,
     output reg [15:0] protocol_errors
 );
-    wire [7:0] rx_data;
-    wire rx_valid, rx_error, tx_ready;
+    wire [7:0] uart_rx_data;
+    wire uart_rx_valid,uart_rx_error,tx_ready;
+    reg [7:0] rx_data;
+    reg rx_valid,rx_error,rx_zero;
+    // Classify the delimiter alongside the sampled byte. Keep the eight-bit
+    // zero reduction out of the parser's FIFO pointer/reset enable path.
+    always @(posedge clk) begin
+        rx_data<=uart_rx_data;
+        rx_zero<=uart_rx_data==0;
+        rx_valid<=!reset && uart_rx_valid;
+        rx_error<=!reset && uart_rx_error;
+    end
     reg [7:0] tx_data;
     reg tx_valid;
     uart #(.CLOCK_HZ(CLOCK_HZ),.BAUD(BAUD)) port0 (
-        .clk(clk),.reset(reset),.rx(rx),.tx(tx),.rx_data(rx_data),
-        .rx_valid(rx_valid),.rx_error(rx_error),.tx_data(tx_data),.tx_valid(tx_valid),.tx_ready(tx_ready));
+        .clk(clk),.reset(reset),.rx(rx),.tx(tx),.rx_data(uart_rx_data),
+        .rx_valid(uart_rx_valid),.rx_error(uart_rx_error),.tx_data(tx_data),.tx_valid(tx_valid),.tx_ready(tx_ready));
     (* ram_style="distributed" *) reg [7:0] payload[0:255] /* synthesis syn_ramstyle="distributed_ram" */;
     reg payload_write;
     reg [7:0] payload_write_address,payload_write_data;
@@ -79,7 +89,7 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         if(reset) protocol_errors<=0;
         else if(protocol_error_event) protocol_errors<=protocol_errors+1'b1;
     end
-    wire decoded_valid_early=rx_valid && rx_data!=0 && (remaining!=0 || pending_zero);
+    wire decoded_valid_early=rx_valid && !rx_zero && (remaining!=0 || pending_zero);
     wire [7:0] decoded_data_early=remaining!=0 ? rx_data : 8'd0;
     reg decoded_valid;
     reg [7:0] decoded_data;
@@ -97,7 +107,7 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         payload_position<=decoded_count>=6 && decoded_count<payload_end && (stream_mode || decoded_count<262);
         crc_low_position<=decoded_count>=6 && decoded_count==payload_end;
         crc_high_position<=decoded_count>=6 && decoded_count==crc_high_index;
-        count_room<=decoded_count<(stream_mode ? 8200 : 264);
+        count_room<=decoded_count<(stream_mode ? 10248 : 264);
         buffer_index<=decoded_count[7:0]-8'd6;
     end
     reg packet_ready,packet_nonempty,packet_complete;
@@ -129,7 +139,7 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         payload_end<=payload_length[13:0]+14'd6;
         crc_high_index<=payload_length[13:0]+14'd7;
         packet_size<=payload_length[13:0]+14'd8;
-        length_valid<=payload_length<=(stream_mode ? 8192 : 256);
+        length_valid<=payload_length<=(stream_mode ? 10240 : 256);
     end
     // Scene retains reply_data through transmission and until the next
     // non-replayed response. Use that same storage for cached ACK bodies.
@@ -207,7 +217,7 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                 end
                 if(rx_error) begin bad_packet<=1; protocol_error_event<=1; if(stream_mode) begin stream_abort<=1;stream_wp<=0;end end
                 if(rx_valid) begin
-                    if(rx_data==0) begin
+                    if(rx_zero) begin
                         if(packet_ready || (stream_mode && packet_complete)) request_valid<=1;
                         if(stream_mode && packet_nonempty) begin
                             stream_crc_ok<=packet_ready;

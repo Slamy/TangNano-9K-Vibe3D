@@ -309,16 +309,16 @@ def main():
     # Two equal-depth overlapping triangles preserve submission order; farther loses.
     tri=lambda x,y,q,tex: Triangle((Vertex(x,y,q,0,0),Vertex(x+80,y,q*.8,1,0),Vertex(x,y+60,q*.9,0,1)),tex)
     scene([tri(80,100,.2,0),tri(80,100,.2,1),tri(80,100,.1,2),tri(115,120,.4,2)],0x0841,'overlap')
-    # 64 primitives spread across the screen, using all three descriptor RAM banks.
+    # 64 primitives spread across the screen, using the original three banks.
     small=[]
     for i in range(64):
         x,y=4+(i%8)*39,4+i*7
         small.append(Triangle((Vertex(x,y,.2,0,0),Vertex(x+28,y,.198,1,0),Vertex(x,y+5,.199,0,1)),i%3))
     scene(small,0x0421,'64')
     # Rejection leaves the currently displayed scene intact.
-    records=pack_triangles(mapped([tri(0,0,.2,0)]*64))
+    records=pack_triangles(mapped([tri(0,0,.2,0)]*80))
     command(BEGIN_SCENE,b'\0\0')
-    for i in range(0,64,5): command(DRAW_TRIANGLES,b''.join(records[i:i+5]))
+    for i in range(0,80,5): command(DRAW_TRIANGLES,b''.join(records[i:i+5]))
     command(DRAW_TRIANGLES,records[0],status=4)
     command(PRESENT,status=3)
     command(ABORT_SCENE)

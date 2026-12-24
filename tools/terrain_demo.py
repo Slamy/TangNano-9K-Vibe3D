@@ -34,7 +34,9 @@ def surface(x,z,seconds):
 
 
 class Terrain:
-    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE,vertex_colors=False):
+    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE,vertex_colors=False,columns=8):
+        if columns not in (8,10): raise ValueError('columns must be 8 (64 triangles) or 10 (80 triangles)')
+        self.columns=columns
         if shading not in ('flat','gouraud'): raise ValueError('invalid shading')
         if not math.isfinite(scale) or not 0<scale<=1: raise ValueError('scale must be in (0,1]')
         if vertex_colors and (solid or shading!='gouraud'):
@@ -42,10 +44,10 @@ class Terrain:
         self.vertex_colors=vertex_colors
         self.colors=struct.unpack('<256H',self.atlas()[1]) if vertex_colors else None
         self.solid=solid;self.shading=shading;self.scale=scale
-        self.grid=tuple((-4+i,j*1.5-3) for j in range(5) for i in range(9))
-        self.faces=tuple(face for j in range(4) for i in range(8)
-                         for a in (j*9+i,)
-                         for face in ((a,a+1,a+10),(a,a+10,a+9)))
+        self.grid=tuple((-4+8*i/columns,j*1.5-3) for j in range(5) for i in range(columns+1))
+        self.faces=tuple(face for j in range(4) for i in range(columns)
+                         for a in (j*(columns+1)+i,)
+                         for face in ((a,a+1,a+columns+2),(a,a+columns+2,a+columns+1)))
         # Eye=(0,10,9), looking at the origin. Frame the complete height
         # envelope once, so animation never clips or changes triangle count.
         envelope=[self.camera(x,h,z) for x in (-4,4) for h in (-.5,.5) for z in (-3,3)]
@@ -161,7 +163,7 @@ def benchmark(terrain):
         sizes.append(len(encode_packet(FRAME_STREAM,i,transfer_payload(frame.transfer)))+1)
         samples.append(frame.prepare_ms);base=frame.scene
     steady=sorted(sizes[1:])
-    print('720 frames; exactly 64 primitives/frame; 12-second loop at 60 FPS')
+    print(f'720 frames; exactly {len(base.records)} primitives/frame; 12-second loop at 60 FPS')
     print(f'Preparation + patch: mean {statistics.mean(samples):.2f} ms; max {max(samples):.2f} ms')
     print(f'Steady stream: mean {statistics.mean(steady):.0f} B; p95 {steady[int(.95*(len(steady)-1))]} B; max {max(steady)} B')
     print(f'Request wire at 3 Mbaud: mean {statistics.mean(steady)/300:.2f} ms; max {max(steady)/300:.2f} ms; keyframe {sizes[0]} B')
@@ -170,19 +172,20 @@ def benchmark(terrain):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--columns',type=int,choices=(8,10),default=8,help='8 columns = 64 triangles; 10 columns = 80')
     p.add_argument('--port');p.add_argument('--baud',type=int,default=BAUD)
     p.add_argument('--fps',type=float,default=60);p.add_argument('--duration',type=float,default=0)
     p.add_argument('--profile',action='store_true');p.add_argument('--preview',type=Path)
     p.add_argument('--seconds',type=float,default=0);p.add_argument('--solid',action='store_true')
     p.add_argument('--vertex-colors',action='store_true',help='untextured RGB vertex gradients; requires the vertex-colour bitstream')
     p.add_argument('--shading',choices=('gouraud','flat'),default='gouraud')
-    p.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='fixed framing scale in (0,1]; geometry stays at 64 triangles')
+    p.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='fixed framing scale in (0,1]; geometry count is unchanged')
     p.add_argument('--preview-no-dither',action='store_true',help='show the undithered comparison; requires --preview')
     p.add_argument('--benchmark',action='store_true',help='profile a full animation loop without a board')
     args=p.parse_args(argv)
     if not math.isfinite(args.fps) or args.fps<=0 or not math.isfinite(args.duration) or args.duration<0 or not math.isfinite(args.seconds) or args.baud<=0:
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
-    try: terrain=Terrain(args.solid,args.shading,args.scale,args.vertex_colors)
+    try: terrain=Terrain(args.solid,args.shading,args.scale,args.vertex_colors,args.columns)
     except ValueError as error: p.error(str(error))
     if args.preview_no_dither and not args.preview: p.error('--preview-no-dither requires --preview')
     if args.preview:
@@ -214,7 +217,7 @@ def main(argv=None):
                     try: result=client.present_prepared(frame.scene,frame.transfer)
                     except DeviceError as error:
                         if error.status!=6: raise
-                        raise RuntimeError(f'{error}; all 64 triangles retained. Try --scale {terrain.scale*.95:.3f}') from error
+                        raise RuntimeError(f'{error}; All triangles retained. Try --scale {terrain.scale*.95:.3f}') from error
                     if stream and result['generation']!=expected:
                         pending.cancel();pending=None
                     if not (stream and args.fps>=60): time.sleep(max(0,period-(time.monotonic()-tick)))
@@ -224,7 +227,7 @@ def main(argv=None):
                     frames+=1
                     if time.monotonic()-last>=2:
                         status=client.status();now=time.monotonic()
-                        print(f'{frames/(now-last):.1f} scene updates/s; 64 primitives; '
+                        print(f'{frames/(now-last):.1f} scene updates/s; {len(frame.scene.records)} primitives; '
                               f'measured peak {status["measured_max"]}/2000 clocks (since reset); HDMI 60 Hz')
                         if samples: print_profile(samples);samples.clear()
                         print('Protocol errors since start:',(status['protocol_errors']-initial['protocol_errors'])&65535)

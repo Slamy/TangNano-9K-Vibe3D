@@ -82,7 +82,7 @@ class StreamTests(unittest.TestCase):
             with self.assertRaises(ValueError): bins_image(dataclasses.replace(scene,bins=packets))
 
     def test_long_packet_only_for_frame(self):
-        p=bytes(range(256))*32
+        p=bytes(range(256))*(MAX_FRAME_PAYLOAD//256)
         self.assertEqual(decode_packet(encode_packet(FRAME_STREAM,65535,p)),(FRAME_STREAM,65535,p))
         for op in (DRAW_PREPARED,FRAME_STREAM|128):
             with self.assertRaises(ValueError): encode_packet(op,1,p)

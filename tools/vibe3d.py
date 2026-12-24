@@ -24,9 +24,11 @@ FEATURE_SCANLINE_CUTOFF = 256
 FEATURE_NO_COST_PREDICTION = 512
 FEATURE_VERTEX_COLOR = 1024
 FEATURE_DITHER = 2048
+FEATURE_PRIMITIVES_80 = 4096
+MAX_PRIMITIVES = 80
 NO_COST_PREDICTION = 65535
 FRAME_STREAM = 0x16
-MAX_FRAME_PAYLOAD = 8192
+MAX_FRAME_PAYLOAD = 10240
 DRAW_PREPARED = 0x14
 WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
@@ -226,8 +228,8 @@ def _wrap_region(code):
 
 
 def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
-    if len(triangles) > 64:
-        raise ValueError('at most 64 triangles after clipping')
+    if len(triangles) > MAX_PRIMITIVES:
+        raise ValueError('at most 80 triangles after clipping')
     if not triangles:
         return []
     vertices = [v for t in triangles for v in t.vertices]
@@ -455,16 +457,18 @@ def prepare_records(records):
 
 
 def prepare_bins(records):
-    """Sixty bands, four 16-bit candidate-mask words per band."""
-    masks=[0]*240
+    """Sixty bands, preserving the four-group wire format up to 64 slots."""
+    if len(records)>MAX_PRIMITIVES: raise ValueError('at most 80 descriptors')
+    groups=5 if len(records)>64 else 4
+    masks=[0]*(60*groups)
     for index,record in enumerate(records):
         lo,hi=struct.unpack_from('<HH',record)
         hi&=8191
         first=(lo+7)//16; last=(hi+1-8)//16
         if first>last: continue
         for band in range(first//8,last//8+1):
-            masks[band*4+index//16]|=1<<(index%16)
-    return struct.pack('<240H',*masks)
+            masks[band*groups+index//16]|=1<<(index%16)
+    return struct.pack('<%dH'%len(masks),*masks)
 
 
 def bin_packets(records):
@@ -490,6 +494,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
     records=prepare_records(pack_triangles(triangles))
     struct.pack('<H',background)  # Reject bad backgrounds before any command.
     features=FEATURE_PREPARED | FEATURE_ATLAS
+    if len(records)>64: features|=FEATURE_PRIMITIVES_80
     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
     if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
@@ -541,8 +546,9 @@ class Client:
                     self.serial.open()
             # Legacy firmware reports three slots; allow HELLO so feature
             # negotiation can explain the required atlas firmware update.
-            if len(info) != 16 or info[1:3] != bytes([1,64]) or info[3] not in (1,3):
+            if len(info) != 16 or info[1] != 1 or info[2] not in (64,80) or info[3] not in (1,3):
                 raise ValueError('unsupported FPGA capabilities')
+            self.primitive_limit=info[2]
             self.capabilities = dict(zip(('width','height','baud','line_limit','line_clocks'),
                                         struct.unpack_from('<HHIHH',info,4)))
             if self.capabilities['width']!=RENDER_WIDTH:
@@ -618,14 +624,14 @@ class Client:
         return self._stream_scene,self._stream_generation
 
     def _present_stream(self,scene,transfer=None):
-        from frame_codec import prepare_transfer,transfer_payload
+        from frame_codec import prepare_transfer,transfer_payload,requires_keyframe
         base,generation=self.stream_context()
         profile=dict(transport='stream',primitives=len(scene.records),pack_ms=scene.packing_ms,encode_ms=0.,
                      tx_bytes=0,rx_bytes=0,retries=0,write_ms=0.,ack_wait_ms=0.,packet_ms=0.,command_cpu_ms=0.,read_calls=0)
         started=time.perf_counter();cpu_started=time.thread_time()
         try:
             for recovery in range(2):
-                if transfer is None or transfer.base_generation!=generation or transfer.scene!=scene or transfer.keyframe!=(base is None):
+                if transfer is None or transfer.base_generation!=generation or transfer.scene!=scene or transfer.keyframe!=requires_keyframe(scene,base):
                     t=time.perf_counter(); transfer=prepare_transfer(scene,base,generation)
                     profile['encode_ms']+=(time.perf_counter()-t)*1000
                 try:
@@ -686,6 +692,8 @@ class Client:
         return self.present_prepared(prepare_scene(triangles,background,fog))
 
     def present_prepared(self, scene: PreparedScene, transfer=None) -> dict:
+        if len(scene.records)>getattr(self,"primitive_limit",64):
+            raise ValueError("scene exceeds FPGA primitive capacity")
         if scene.features and self.get_features() & scene.features != scene.features:
             raise RuntimeError('scene features require the updated FPGA bitstream; run make gowin and make program')
         if self.transport_name=='stream': return self._present_stream(scene,transfer)

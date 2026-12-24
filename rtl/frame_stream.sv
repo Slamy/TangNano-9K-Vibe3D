@@ -42,9 +42,14 @@ module frame_stream (
     localparam [3:0] FINISH=4'd15;
     reg [3:0] state;
     reg keyframe,source_zero,is_bin,second;
+    reg target_large,active_large;
+    // Header counts settle well before patches; decode their layout once.
+    always @(posedge clk) begin
+        target_large<=target_count>64;active_large<=active_count>64;
+    end
     reg target_next_low,target_current_low,base_low_ok,base_ok;
     reg [7:0] source_base;
-    reg [5:0] record_index;
+    reg [6:0] record_index;
     reg word_load;
     reg [31:0] word_value;
     reg byte_primed;
@@ -53,7 +58,7 @@ module frame_stream (
     reg [8:0] run_end;
     reg [2:0] header_cursor;
     reg block_last_word,record_last,scene_empty;
-    reg [6:0] word_index;
+    reg [7:0] word_index;
     reg [3:0] mask,high_mask;
     reg [4:0] run_words;
     reg [1:0] lane;
@@ -69,8 +74,8 @@ module frame_stream (
             header_take<=byte_accept && (state==HEADER);
             if(byte_accept && (state==HEADER)) begin header_index<=header_cursor;header_data<=byte_data;end
         end
-        block_last_word<=word_index==(is_bin ? 119 : 23);
-        record_last<={1'b0,record_index}+7'd1==target_count;
+        block_last_word<=word_index==(is_bin ? (target_large ? 149 : 119) : 23);
+        record_last<=record_index+7'd1==target_count;
         scene_empty<=target_count==0;
     end
     // Register the request when entering a RAM-read state. This keeps
@@ -88,10 +93,10 @@ module frame_stream (
     always @(posedge clk) begin
         if(reset) begin read_address<=0;write_address<=0;word_buffer<=0;end
         else begin
-            if(state==LOAD) write_address<=is_bin ? {3'd0,word_index,1'b0} :
-                ({5'd0,record_index}<<4)+({5'd0,record_index}<<3)+word_index;
+            if(state==LOAD) write_address<=is_bin ? {2'd0,word_index,1'b0} :
+                ({4'd0,record_index}<<4)+({4'd0,record_index}<<3)+word_index;
             else if(state==WRITE_LO && is_bin) write_address[0]<=1;
-            if((state==LOAD)) read_address<=is_bin ? {3'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
+            if((state==LOAD)) read_address<=is_bin ? {2'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
             else if((state==WAIT_LO) && read_response && is_bin) read_address[0]<=1;
             if(word_load) word_buffer<=word_value;
         end
@@ -100,10 +105,10 @@ module frame_stream (
         // The FIFO head is held for a complete clock before it can be popped.
         // Arithmetic and comparisons finish here, ahead of the FSM enables.
         byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
-        source_bad<=keyframe || byte_data[7:6]!=0 || byte_data>=active_count;
-        flag_bad<=byte_data>1;count_bad<=byte_data>64;
+        source_bad<=keyframe || byte_data>=80 || byte_data>=active_count;
+        flag_bad<=byte_data>1;count_bad<=byte_data>80;
         run_count_bad<=byte_data==0 || byte_data>8;
-        run_end<={2'd0,word_index}+{byte_data,1'b0};
+        run_end<={1'b0,word_index}+{byte_data,1'b0};
         base_low_match<=byte_data==generation[7:0];base_high_match<=byte_data==generation[15:8];
         next_low_match<=byte_data==next_generation[7:0];next_high_match<=byte_data==next_generation[15:8];
         current_low_match<=byte_data==generation[7:0];current_high_match<=byte_data==generation[15:8];
@@ -146,7 +151,7 @@ module frame_stream (
                 case(header_cursor)
                     0: if(flag_bad) fail(2); else keyframe<=byte_data[0];
                     1: if(count_bad) fail(4);
-                    4: base_low_ok<=keyframe ? byte_zero : (active_valid && base_low_match);
+                    4: base_low_ok<=keyframe ? byte_zero : (active_valid && base_low_match && (target_large==active_large));
                     5: base_ok<=base_low_ok && (keyframe ? byte_zero : base_high_match);
                     6: begin target_next_low<=next_low_match; target_current_low<=current_low_match; end
                     7: begin
@@ -164,7 +169,7 @@ module frame_stream (
             SOURCE: begin state<=SOURCE; if(byte_accept) begin
                 if(source_zero_byte) source_zero<=1;
                 else if(source_bad) fail(2);
-                else begin source_zero<=0;source_base<=({2'd0,byte_data[5:0]}<<1)+{2'd0,byte_data[5:0]}; end
+                else begin source_zero<=0;source_base<=({1'b0,byte_data[6:0]}<<1)+{1'b0,byte_data[6:0]}; end
                 if(source_zero_byte || !source_bad) state<=CONTROL;
             end
             end
@@ -174,7 +179,7 @@ module frame_stream (
             end
             end
             RUN: begin state<=RUN; if(byte_accept) begin
-                if(run_count_bad || run_end>(is_bin ? 120 : 24)) fail(2);
+                if(run_count_bad || run_end>(is_bin ? (target_large ? 150 : 120) : 24)) fail(2);
                 else begin run_words<={byte_data[3:0],1'b0};mask<=0;state<=LOAD; end
             end
             end

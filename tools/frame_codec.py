@@ -59,16 +59,17 @@ def unpatch_words(data, cursor, base):
 
 
 def bins_image(scene):
-    data=bytearray(480);covered=0
+    words=300 if len(scene.records)>64 else 240
+    data=bytearray(words*2);covered=0
     for p in scene.bins:
         if len(p)<2: raise ValueError('short bin packet')
         offset,count=p[:2]
-        if not 1<=count<=127 or offset+count>240 or len(p)!=2+2*count:
+        if not 1<=count<=127 or offset+count>words or len(p)!=2+2*count:
             raise ValueError('invalid bin packet')
         mask=((1<<count)-1)<<offset
         if covered&mask: raise ValueError('overlapping bin packets')
         data[offset*2:(offset+count)*2]=p[2:];covered|=mask
-    if covered!=(1<<240)-1: raise ValueError('frame requires all 240 bin words')
+    if covered!=(1<<words)-1: raise ValueError(f'frame requires all {words} bin words')
     return bytes(data)
 
 
@@ -85,15 +86,20 @@ class PreparedTransfer:
     keyframe: bool
 
 
+def requires_keyframe(scene,base):
+    return base is None or ((len(scene.records)>64)!=(len(base.records)>64))
+
+
 def prepare_transfer(scene, base, generation):
-    if len(scene.records)>64 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
+    if len(scene.records)>80 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
+    if requires_keyframe(scene,base): base=None
     lookup={key:i for i,key in enumerate(scene_keys(base))} if base is not None else {}
     out=bytearray()
     for key,record in zip(scene_keys(scene),scene.records):
         source=lookup.get(key,128)
         out.append(source)
         out.extend(patch_words(record,base.records[source] if source!=128 else ZERO_RECORD))
-    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else ZERO_BINS))
+    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else bytes(600 if len(scene.records)>64 else 480)))
     return PreparedTransfer(scene,bytes(out),generation,base is None)
 
 
@@ -106,8 +112,9 @@ def transfer_payload(transfer):
 def decode_transfer(payload, base, generation):
     if len(payload)<8: raise ValueError('short frame header')
     flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
-    if flags>1 or count>64 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+    if flags>1 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
     if (flags and bgen!=0) or (not flags and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')
+    if not flags and ((count>64)!=(len(base.records)>64)): raise ValueError('wrong bin stride baseline')
     cursor=8; records=[]
     for _ in range(count):
         if cursor>=len(payload): raise ValueError('missing source')
@@ -116,6 +123,6 @@ def decode_transfer(payload, base, generation):
         elif flags or source>=len(base.records): raise ValueError('invalid source descriptor')
         else: original=base.records[source]
         record,cursor=unpatch_words(payload,cursor,original);records.append(record)
-    bins,cursor=unpatch_words(payload,cursor,ZERO_BINS if flags else bins_image(base))
+    bins,cursor=unpatch_words(payload,cursor,bytes(600 if count>64 else 480) if flags else bins_image(base))
     if cursor!=len(payload): raise ValueError('trailing frame data')
     return tuple(records),bins,bg,target

@@ -7,7 +7,8 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     input wire [10:0] descriptor_address,
     input wire renderer_busy,
     output wire [31:0] descriptor_data,
-    input wire [7:0] bin_address,
+    input wire [8:0] bin_address,
+    output reg large_scene,
     output wire [15:0] bin_data,
     output reg [15:0] background,
     output reg texture_write,
@@ -44,7 +45,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     // data register as a delay while streaming, when texture writes are idle.
     wire [31:0] stream_read_data=stream_bin_tags[1] ? {16'd0,texture_data} : descriptor_data;
     wire [10:0] front_address=stream_descriptor_grant ? stream_read_address : descriptor_address;
-    wire [7:0] front_bin_address=stream_bin_grant ? stream_read_address[7:0] : bin_address;
+    wire [8:0] front_bin_address=stream_bin_grant ? stream_read_address[8:0] : bin_address;
     always @(posedge clk) begin
         if(reset) begin stream_read_tags<=0;stream_bin_tags<=0;end
         else begin
@@ -62,12 +63,13 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         .read_ready(stream_read_grant),.read_response(stream_read_response),.read_data(stream_read_data),
         .word_buffer(stream_word_buffer),
         .write_valid(stream_write),.write_bin(stream_write_bin),.write_address(stream_write_address),.write_data(stream_write_data));
-    // Explicit 512-word banks prevent synthesis rounding 1152 words to 2048.
-    (* ram_style="block" *) reg [31:0] d00[0:511],d01[0:511],d02[0:511];
-    (* ram_style="block" *) reg [31:0] d10[0:511],d11[0:511],d12[0:511];
-    reg [31:0] r00,r01,r02,r10,r11,r12;
+    // Four 512-word banks per scene preserve simple aligned 32-bit accesses
+    // and the original two-clock descriptor read latency.
+    (* ram_style="block" *) reg [31:0] d00[0:511],d01[0:511],d02[0:511],d03[0:511];
+    (* ram_style="block" *) reg [31:0] d10[0:511],d11[0:511],d12[0:511],d13[0:511];
+    reg [31:0] r00,r01,r02,r03,r10,r11,r12,r13;
     reg [1:0] select0,select1;
-    (* ram_style="block" *) reg [15:0] band_masks[0:479];
+    (* ram_style="block" *) reg [15:0] band_masks[0:1023];
     reg [31:0] data0;
     reg [31:0] data1;
     reg [15:0] primary_bin_data, back_bin_data;
@@ -75,10 +77,11 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     assign descriptor_data=active_bank ? data1 : data0;
     assign bin_data=active_valid ? primary_bin_data : 16'd0;
     reg bin_write;
-    reg [7:0] back_bin_address;
+    reg [8:0] back_bin_address;
     reg [15:0] bin_write_data;
-    wire [8:0] physical_main_bin=(active_bank ? 9'd240 : 9'd0)+front_bin_address;
-    wire [8:0] physical_back_bin=(back_bank ? 9'd240 : 9'd0)+back_bin_address;
+    // A 512-word bank stride fits the same 1024x16 RAM and needs no adder.
+    wire [9:0] physical_main_bin={active_bank,front_bin_address};
+    wire [9:0] physical_back_bin={back_bank,back_bin_address};
     reg upload_write;
     reg [4:0] upload_word;
     reg [10:0] descriptor_base;
@@ -93,19 +96,21 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
             0:d00[upload_address[8:0]]<=memory_data;
             1:d01[upload_address[8:0]]<=memory_data;
             2:d02[upload_address[8:0]]<=memory_data;
+            3:d03[upload_address[8:0]]<=memory_data;
             default: begin end
         endcase
         if(memory_write && back_bank) case(upload_address[10:9])
             0:d10[upload_address[8:0]]<=memory_data;
             1:d11[upload_address[8:0]]<=memory_data;
             2:d12[upload_address[8:0]]<=memory_data;
+            3:d13[upload_address[8:0]]<=memory_data;
             default: begin end
         endcase
-        r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]];
-        r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]];
+        r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]]; r03<=d03[address0[8:0]];
+        r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]]; r13<=d13[address1[8:0]];
         select0<=address0[10:9]; select1<=address1[10:9];
-        data0<=select0==0 ? r00 : (select0==1 ? r01 : r02);
-        data1<=select1==0 ? r10 : (select1==1 ? r11 : r12);
+        data0<=select0==0 ? r00 : (select0==1 ? r01 : (select0==2 ? r02 : r03));
+        data1<=select1==0 ? r10 : (select1==1 ? r11 : (select1==2 ? r12 : r13));
         if(bin_write) begin
             band_masks[physical_back_bin]<=bin_write_data;
             back_bin_data<=bin_write_data;
@@ -171,7 +176,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         length_two<=payload_length==2;
         bins_length_ok<=payload_length>=4 && payload_length<=256 && !payload_length[0];
         texture_length_ok<=payload_length>=5 && payload_length<=256;
-        capacity_exceeded<={1'b0,triangle_count}+{5'd0,batch_count}>8'd64;
+        capacity_exceeded<={1'b0,triangle_count}+{5'd0,batch_count}>8'd80;
         draw_last<=cursor==payload_length;
         slot_invalid<=payload_data>1;
         texture_header_invalid<=payload_data==0 || payload_data>(texture_id==1 ? 252/2 : 252) ||
@@ -239,25 +244,42 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     reg [8:0] cursor;
     reg [1:0] byte_no;
     reg [31:0] word_buffer;
-    reg [7:0] clear_index;
+    reg [8:0] clear_index;
     reg [15:0] texture_offset;
     reg [7:0] texel_count;
     reg [7:0] header_index;
     reg [7:0] texture_low;
-    reg [7:0] bin_offset;
+    reg [8:0] bin_offset;
     reg [15:0] allowed_bin,allowed_low;
     reg allowed_group_before,allowed_group_equal;
-    reg [8:0] bin_end,expected_bin_length;
+    reg [9:0] bin_end;
+    reg [8:0] expected_bin_length;
+    wire [8:0] bin_words=triangle_count>64 ? 9'd300 : 9'd240;
+    // 16 and 256 are both 1 modulo 5. Small nibble lookups avoid the
+    // long constant-divider path while preserving the validation latency.
+    function automatic [2:0] mod5_nibble(input [3:0] value);
+        case(value)
+            0,5,10,15: mod5_nibble=0;
+            1,6,11: mod5_nibble=1;
+            2,7,12: mod5_nibble=2;
+            3,8,13: mod5_nibble=3;
+            default: mod5_nibble=4;
+        endcase
+    endfunction
+    wire [3:0] mod5_sum={1'b0,mod5_nibble(bin_offset[3:0])}+
+        {1'b0,mod5_nibble(bin_offset[7:4])}+{3'd0,bin_offset[8]};
+    wire [3:0] mod5_offset=mod5_sum>=5 ? mod5_sum-4'd5 : mod5_sum;
+    wire [2:0] bin_group=triangle_count>64 ? mod5_offset[2:0] : {1'b0,bin_offset[1:0]};
     reg bin_header_invalid, bin_mask_invalid;
     always @(posedge clk) begin
         for(integer i=0;i<16;i=i+1) allowed_low[i]<=triangle_count[3:0]>i;
-        allowed_group_before<=triangle_count[6:4]>{1'b0,bin_offset[1:0]};
-        allowed_group_equal<=triangle_count[6:4]=={1'b0,bin_offset[1:0]};
+        allowed_group_before<=triangle_count[6:4]>bin_group;
+        allowed_group_equal<=triangle_count[6:4]==bin_group;
         allowed_bin<={16{allowed_group_before}} | ({16{allowed_group_equal}} & allowed_low);
-        bin_end<={1'b0,bin_offset}+{1'b0,payload_data};
+        bin_end<={1'b0,bin_offset}+{2'd0,payload_data};
         expected_bin_length<=9'd2+{payload_data,1'b0};
         bin_mask_invalid<=({payload_data,texture_low} & ~allowed_bin)!=0;
-        bin_header_invalid<=payload_data==0 || payload_data>127 || payload_length!={7'd0,expected_bin_length} || bin_end>240;
+        bin_header_invalid<=payload_data==0 || payload_data>127 || payload_length!={7'd0,expected_bin_length} || bin_end>{1'b0,bin_words};
     end
     task automatic read_payload(input [7:0] address, input [31:0] ret);
         begin payload_address<=address; read_return<=ret; state<=PAYLOAD_WAIT; end
@@ -289,7 +311,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     end
     always @(posedge clk) begin
         if(reset) begin
-            active_bank<=0;word_checking<=0;scan_bin_phase<=0; active_valid<=0;active_count<=0;scan_stream<=0; background<=0; generation<=0;
+            large_scene<=0;active_bank<=0;word_checking<=0;scan_bin_phase<=0; active_valid<=0;active_count<=0;scan_stream<=0; background<=0; generation<=0;
             descriptor_base<=0; bin_write<=0; back_bin_address<=0; bin_write_data<=0;
             payload_address<=0; reply_start<=0; reply_replay<=0; reply_data<=0; reply_length<=0; reply_kind<=0; reply_status<=0;
             upload_write<=0;upload_stream<=0; upload_word<=0; word_index<=0; texture_id<=0; prepared_q<=0;
@@ -319,7 +341,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     reply_data<=0; reply_data[7:0]<=reply_status;
                     case(reply_kind)
                         1: begin
-                            reply_data[15:8]<=1; reply_data[23:16]<=64; reply_data[31:24]<=1;
+                            reply_data[15:8]<=1; reply_data[23:16]<=80; reply_data[31:24]<=1;
                             reply_data[47:32]<=RENDER_WIDTH; reply_data[63:48]<=480;
                             reply_data[95:64]<=BAUD; reply_data[111:96]<=`VIBE3D_LINE_ISSUE_LIMIT;
                             reply_data[127:112]<=2000; reply_length<=16;
@@ -337,7 +359,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                             reply_data[23:8]<=generation; reply_data[39:24]<=16'hffff;
                             reply_data[55:40]<=16'hffff; reply_length<=7;
                         end
-                        5: begin reply_data[23:8]<=16'd4095; reply_length<=3; end
+                        5: begin reply_data[23:8]<=16'd8191; reply_length<=3; end
                         6: begin reply_data[23:8]<=generation;reply_length<=3;end
                         default: reply_length<=1;
                     endcase
@@ -387,7 +409,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     state<=STREAM_RECEIVE;
                     if(stream_write) begin
                         if(stream_write_bin) begin
-                            bin_write<=1;back_bin_address<=stream_write_address[7:0];bin_write_data<=stream_write_data[15:0];
+                            bin_write<=1;back_bin_address<=stream_write_address[8:0];bin_write_data<=stream_write_data[15:0];
                         end else begin
                             upload_write<=1;upload_stream<=1;descriptor_base<={stream_write_address[10:3],3'b0};upload_word<={2'd0,stream_write_address[2:0]};
                         end
@@ -451,7 +473,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     state<=32'd1<<2;
  begin
                     bin_write<=1; back_bin_address<=clear_index; bin_write_data<=0;
-                    if(clear_index==239) respond(0);
+                    if(clear_index==299) respond(0);
                     else clear_index<=clear_index+1'b1;
                 end
                 end
@@ -547,7 +569,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                 state[28]: state<=SCAN_SETTLE;
                 state[29]: begin
                     if(scanned_bin_bad) begin scan_stream<=0;poisoned<=1;respond(5);end
-                    else if(bin_offset==239) begin
+                    else if(bin_offset==bin_words-1'b1) begin
                         scan_stream<=0;state<=PRESENT_SETTLE;
                     end else begin bin_offset<=bin_offset+1'b1;back_bin_address<=back_bin_address+1'b1;state<=SCAN_BIN_READ;end
                 end
@@ -562,7 +584,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     state<=32'd1<<19;
  begin
                     if(frame_start) begin
-                        active_bank<=~active_bank; active_valid<=1;active_count<=triangle_count; background<=staged_background;
+                        active_bank<=~active_bank; active_valid<=1;active_count<=triangle_count;large_scene<=triangle_count>64; background<=staged_background;
                         generation<=generation+1'b1; building<=0;
                         reply_status<=0; reply_kind<=3; state<=REPLY_BUILD;
                     end

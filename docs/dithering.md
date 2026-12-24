@@ -38,8 +38,10 @@ in source vertex colours or palette entries.
 Vertex red/green retain three/two fractional bits beyond their 5/6-bit output
 precision. Blue retains three fractional bits from the existing scalar-plane
 accumulator. These RGB values occupy 24 bits, with eight bits of gain alongside
-them in the existing delay RAM. Its width grows from 24 to 32 bits and still
-fits one 512×32 physical block. Descriptors and interpolation planes are unchanged.
+them in the delay RAM. Its width grows from 24 to 32 bits. The current
+80-slot build stores the sixteen addressed entries in distributed RAM; the
+original dither build used one BSRAM block. Descriptors and interpolation
+planes are unchanged.
 
 Existing RGB565 texture and solid colours are expanded into the same channel
 units before multiplication by the existing gain. Fractional multiplication
@@ -68,6 +70,11 @@ suppression, including near-black fractional vertex colours. Opaque shaded
 black still writes depth normally.
 
 ## Resources and verification
+
+These figures describe the original 64-slot dither build. The current
+[80-slot scanline layout](primitive-capacity.md) retains dithering while using
+26 blocks, without adding shader cycles. The colour/gain delay now uses a
+16×32 distributed RAM.
 
 | Resource | Vertex colours | With dithering |
 |---|---:|---:|

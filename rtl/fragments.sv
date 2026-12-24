@@ -26,11 +26,9 @@ module fragments #(parameter DITHER=1) (
     output reg [15:0] write_color
 );
     localparam RENDER_WIDTH=640;
-    // Even/odd banks allow both pixels of a pair to clear on one clock.
-    reg [17:0] depth_even[0:RENDER_WIDTH/2-1], depth_odd[0:RENDER_WIDTH/2-1];
-    reg [17:0] depth_even0, depth_odd0;
-    reg odd0;
-    wire [17:0] z0 = odd0 ? depth_odd0 : depth_even0;
+    // One true dual-port block; both full-word ports clear a pixel each.
+    wire [17:0] z0;
+
     reg [17:0] reciprocal[0:1023];
     reg [7:0] atlas0[0:4095],atlas1[0:4095],atlas2[0:4095],atlas3[0:4095],atlas4[0:4095];
     reg [15:0] palette[0:255];
@@ -91,14 +89,14 @@ module fragments #(parameter DITHER=1) (
     reg [15:0] color10;
     reg [15:0] red11,green11,blue11;
     reg [3:0] dither11;
-    // The existing gain-delay block has room for RGB565 alongside gain.
-    // Read-before-write addresses are ten clocks apart; no RAM is added.
-    (* ram_style="block" *) reg [31:0] light_delay[0:511] /* synthesis syn_ramstyle="block_ram" */;
+    // Only sixteen entries are addressed. LUT RAM keeps the ten-clock delay
+    // and frees one BSRAM without changing colour precision or throughput.
+    (* ram_style="distributed" *) reg [31:0] light_delay[0:15] /* synthesis syn_ramstyle="distributed_ram" */;
     reg [3:0] light_pointer;
     reg [31:0] delayed;
     wire [7:0] gain10=delayed[7:0];
     // Keep eight bits/channel through the delay and shading stages: 3/2/3
-    // fractional bits beyond RGB565. The native 512x32 RAM still fits one block.
+    // fractional bits beyond RGB565, retained in the 16x32 delay RAM.
     wire [7:0] vertex_r=uq[31] ? 8'd0 : (uq[30] || uq[29:22]>=248 ? 8'd248 : uq[29:22]);
     wire [7:0] vertex_g=vq[31] ? 8'd0 : (vq[30] || vq[29:22]>=252 ? 8'd252 : vq[29:22]);
     wire [23:0] shaded_color=vertex_color ? delayed[31:8] :
@@ -125,19 +123,10 @@ module fragments #(parameter DITHER=1) (
         dither_r>=31744 ? 5'd31 : dither_r[14:10],
         dither_g>=32256 ? 6'd63 : dither_g[14:9],
         dither_b>=31744 ? 5'd31 : dither_b[14:10]};
+    depth_line_ram depth_store(.clk(clk),.clear(clear),.clear_pair(clear_x[9:1]),
+        .write_enable(write_valid),.write_address(xx[11]),.write_data(qq[11]),
+        .read_enable(valid),.read_address(x),.read_data(z0));
     always @(posedge clk) begin
-        if (clear) begin
-            depth_even[clear_x[9:1]] <= 0;
-            depth_odd[clear_x[9:1]]  <= 0;
-        end else if (write_valid) begin
-            if (xx[11][0]) depth_odd[xx[11][9:1]] <= qq[11];
-            else depth_even[xx[11][9:1]] <= qq[11];
-        end
-        if (valid) begin
-            depth_even0 <= depth_even[x[9:1]];
-            depth_odd0 <= depth_odd[x[9:1]];
-            odd0 <= x[0];
-        end
         r3 <= reciprocal[index2];
         if(texture_write) begin
             if(texture_address[15]) palette[texture_address[7:0]]<=texture_data;
