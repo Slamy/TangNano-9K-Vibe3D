@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Check tunnel pixels, ring recycling and continuous streamed updates in RTL."""
+from pathlib import Path
+import argparse
+from atlas import decode
+from frame_codec import transfer_payload
+from tunnel_demo import Tunnel, BACKGROUND, SPACING, SPEED, prepare_frame
+from vibe3d import (HELLO, GET_FEATURES, GET_STATUS, WRITE_TEXTURE, FRAME_STREAM,
+                    atlas_packets, encode_packet, pack_triangles)
+import serial_fixtures as reference
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--peak-only', action='store_true', help='sample the default benchmark peak at 11.25 seconds')
+    args = p.parse_args()
+    out = Path('build/tunnel/peak' if args.peak_only else 'build/tunnel/final')
+    out.mkdir(parents=True, exist_ok=True)
+    model = Tunnel(); reference.ATLAS = decode(*model.atlas())
+    lines = []; generation = 0; sequence = 0; base = None
+    def command(op, body=b'', capture='-', tag='startup'):
+        nonlocal sequence
+        lines.append(f'0 {encode_packet(op, sequence, body).hex()} {capture} -1 {generation} 0 -1 {tag}')
+        sequence += 1
+    command(HELLO); command(GET_FEATURES)
+    for data in atlas_packets(*model.atlas()): command(WRITE_TEXTURE, data)
+    def frame(seconds, name=None, tag='comparison', variant=None):
+        nonlocal generation, base
+        chosen = model if variant is None else variant
+        result = prepare_frame(chosen, seconds, base, generation); generation += 1
+        capture = '-'
+        if name:
+            capture = str(out/f'{name}.rgb565')
+            # Reference vertices contain actual geometry only. Empty layout
+            # padding must have no effect on scanout or depth.
+            reference.raster(pack_triangles(chosen.triangles(seconds)), BACKGROUND).astype('<u2').tofile(capture)
+        command(FRAME_STREAM, transfer_payload(result.transfer), capture, tag); base = result.scene
+    windows = (11.25,) if args.peak_only else (0., SPACING/SPEED, 4.3, 15.7)
+    for window, seconds in enumerate(windows):
+        frame(seconds-1/60, tag=f'warmup:{window}:{seconds-1/60:.6f}')
+        for i in range(3):
+            t = seconds+i/60
+            frame(t, f'window{window}' if i == 2 else None, f'sample:{window}:{t:.6f}')
+    if not args.peak_only:
+        for index, offset in enumerate((-.00001, 0., .00001)):
+            frame(SPACING/SPEED+offset, f'crossing{index}')
+        frame(0., 'detailed', variant=Tunnel(segments=4))
+    command(GET_STATUS)
+    (out/'scene.commands').write_text('\n'.join(lines)+'\n')
+    print(f'{len(lines)} commands; {len(windows)} flythrough windows; '
+          f'{1 if args.peak_only else 8} reference captures')
+
+
+if __name__ == '__main__': main()

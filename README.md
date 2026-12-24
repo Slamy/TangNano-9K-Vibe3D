@@ -32,6 +32,13 @@ The cube demo packs up to three 64×64 images into atlas regions and quantizes t
 
 The FPGA now supports **80 primitives** without reducing resolution, texture quality or depth precision. True dual-port depth storage and a compact distributed colour-delay RAM free two blocks for descriptor storage. All 26 BSRAM blocks are used. See [capacity, compatibility and validation](docs/primitive-capacity.md). Try `python3 tools/terrain_demo.py --port /dev/ttyUSB1 --columns 10 --vertex-colors --profile` with the updated bitstream.
 
+The [rocky tunnel demo](docs/tunnel-demo.md) flies through a textured cave with Gouraud headlamp lighting and distance fog:
+
+```sh
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --profile
+python3 tools/tunnel_demo.py --preview build/tunnel/flythrough.gif
+```
+
 The terrain showcase defaults to **64 primitives** for compatibility with the earlier bitstream. It renders an animated landscape with shared-vertex Gouraud lighting, a sweeping light and procedural height colours; `--columns 10` uses all 80 slots in the new build:
 
 ```sh

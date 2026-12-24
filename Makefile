@@ -58,6 +58,7 @@ host: | build
 	$(PYTHON) sim/test_dither.py > build/dither_host_test.log 2>&1
 	$(PYTHON) sim/test_vertex_colors.py > build/vertex_colors_host_test.log 2>&1
 	$(PYTHON) sim/test_terrain.py > build/terrain_host_test.log 2>&1
+	$(PYTHON) sim/test_tunnel.py > build/tunnel_host_test.log 2>&1
 	$(PYTHON) sim/test_fog.py > build/fog_test.log 2>&1
 	$(PYTHON) sim/test_startup_probe.py > build/startup_probe_test.log 2>&1
 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
@@ -176,3 +177,14 @@ build/ram_serial_obj/Vserial_harness: Makefile build/render-config rtl/render_co
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) -Wno-fatal -DVIBE3D_RAM_MODEL --top-module serial_harness --Mdir build/ram_serial_obj $(VIDEO) sim/serial_harness.sv build/gowin-depth-model.v $(CURDIR)/sim/serial.cpp > build/ram_serial_compile.log 2>&1
 native-capacity: build/ram_serial_obj/Vserial_harness build/primitive80/scene.commands
 	build/ram_serial_obj/Vserial_harness 7 build/primitive80/scene.commands --profile --max-cycles=1800 | tee build/primitive80/native-test.log
+
+.PHONY: tunnel tunnel-host
+tunnel-host: | build
+	$(PYTHON) sim/test_tunnel.py > build/tunnel_host_test.log 2>&1
+build/tunnel/final/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/demo_timing.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+	$(PYTHON) tools/tunnel_fixtures.py
+build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+	$(PYTHON) tools/tunnel_fixtures.py --peak-only
+tunnel: tunnel-host build/tunnel/final/scene.commands build/tunnel/peak/scene.commands build/serial_obj/Vserial_harness
+	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/tunnel/final/scene.commands --profile --max-cycles=1800; done | tee build/tunnel/final/rtl-test.log
+	build/serial_obj/Vserial_harness 7 build/tunnel/peak/scene.commands --profile --max-cycles=1800 | tee build/tunnel/peak/rtl-test.log
