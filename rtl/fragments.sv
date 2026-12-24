@@ -15,6 +15,10 @@ module fragments #(parameter DITHER=1) (
     input wire [7:0] pixel_light,pixel_blue,
     input wire wrap_uv,
     input wire [20:0] wrap_region,
+    input wire fog_enabled,fog_write,fog_bank,
+    input wire [3:0] fog_shift,
+    input wire [5:0] fog_address,
+    input wire [7:0] fog_data,
     input wire texture_write,
     input wire [15:0] texture_address,
     input wire [15:0] texture_data,
@@ -89,9 +93,33 @@ module fragments #(parameter DITHER=1) (
     reg [15:0] color10;
     reg [15:0] red11,green11,blue11;
     reg [3:0] dither11;
-    // Only sixteen entries are addressed. LUT RAM keeps the ten-clock delay
-    // and frees one BSRAM without changing colour precision or throughput.
+    // LUT RAM delays the pipelined fogged lighting and frees one BSRAM
+    // without changing colour precision or throughput.
     (* ram_style="distributed" *) reg [31:0] light_delay[0:15] /* synthesis syn_ramstyle="distributed_ram" */;
+    // Two 64-entry scene-owned visibility tables in distributed RAM.
+    (* ram_style="distributed" *) reg [7:0] fog_lut[0:127] /* synthesis syn_ramstyle="distributed_ram" */;
+    // Four fractional depth bits and an independent 4x4 Bayer pattern
+    // spatially distribute rounding between adjacent fog-table entries.
+    wire [21:0] fog_scaled={sample_q,4'b0} >> fog_shift;
+    wire [3:0] fog_rank={x[0]^y_low[0],x[0],x[1]^y_low[1],x[1]};
+    wire [4:0] fog_fraction={1'b0,fog_scaled[3:0]}+{1'b0,fog_rank};
+    wire [6:0] fog_rounded={1'b0,fog_scaled[9:4]}+fog_fraction[4];
+    wire [5:0] fog_index=(|fog_scaled[21:10] || fog_rounded[6]) ? 6'd63 : fog_rounded[5:0];
+    reg [5:0] fog_index_reg;
+    reg [7:0] fog_lookup,fog_gain0,fog_gain;
+    reg [23:0] fog_color0,fog_in_color,fog_color;
+    reg [15:0] fog_product;
+    always @(posedge clk) begin
+        if(fog_write) fog_lut[{fog_bank,fog_address}]<=fog_data;
+        fog_index_reg<=fog_index;
+        fog_lookup<=fog_enabled ? fog_lut[{!fog_bank,fog_index_reg}] : 8'd128;
+        fog_gain0<=vertex_color ? 8'd128 : (gouraud ? pixel_light : light_gain);
+        fog_gain<=fog_gain0;
+        fog_color0<={vertex_r,vertex_g,pixel_blue};
+        fog_in_color<=fog_color0;
+        fog_product<=fog_gain*fog_lookup;
+        fog_color<=fog_in_color;
+    end
     reg [3:0] light_pointer;
     reg [31:0] delayed;
     wire [7:0] gain10=delayed[7:0];
@@ -104,11 +132,11 @@ module fragments #(parameter DITHER=1) (
     // Keying uses undithered RGB565, preserving both old colour and depth
     // semantics even when a tiny positive fraction rounds up after dithering.
     wire keyed_zero=vertex_color ? {delayed[31:27],delayed[23:18],delayed[15:11]}==0 : color10==0;
-    wire [3:0] light_read=light_pointer-4'd10;
+    wire [3:0] light_read=light_pointer-4'd7;
     always @(posedge clk) begin
         if(reset) light_pointer<=0;
         else light_pointer<=light_pointer+1'b1;
-        light_delay[light_pointer]<={vertex_r,vertex_g,pixel_blue,vertex_color ? 8'd128 : (gouraud ? pixel_light : light_gain)};
+        light_delay[light_pointer]<={fog_color,fog_product[14:7]};
         delayed<=light_delay[light_read];
     end
     integer j;

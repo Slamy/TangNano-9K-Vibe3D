@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 import time
 import numpy as np
-from vibe3d import MAX_PRIMITIVES, RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene
+from vibe3d import MAX_PRIMITIVES, RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, FEATURE_PIXEL_FOG, FEATURE_FOG_DITHER, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene
 from serial_demo import clip_polygon
 from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 from eye_lighting import SphereEyes, EyePaletteUpdates
@@ -242,7 +242,7 @@ class Slug:
                 # Solid black is opaque: it needs no color key or texture mask.
                 emit(pp[list(face)],[(0,0)]*3,None,color=0,cache_key=('pupil',side,appendage_lod,tuple(face)))
         if len(triangles)>MAX_PRIMITIVES: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
-        return self.fog.apply(triangles) if self.fog is not None else triangles
+        return triangles
 
     def atlas(self,seconds=0.):
         return self.eyes.atlas(self.eye_palette(seconds)) if self.eyes is not None else self._original_atlas
@@ -252,7 +252,9 @@ class Slug:
         from vibe3d import pack_triangles
         reference.ATLAS=decode_atlas(*self.atlas(seconds))
         from PIL import Image
-        pixels=reference.raster(pack_triangles(self.triangles(seconds,lod,scale)),self.background)
+        triangles=self.triangles(seconds,lod,scale)
+        scene=prepare_scene(triangles,self.background,fog=self.fog)
+        pixels=reference.raster(pack_triangles(triangles),self.background,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
         rgb=np.stack((((pixels>>11)&31)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=2).astype('uint8')
         Path(path).parent.mkdir(parents=True,exist_ok=True)
         Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
@@ -275,7 +277,7 @@ def prepare_frame(slug, seconds, lod, scale, base=None, generation=None):
     triangles=slug.triangles(seconds,lod,scale)
     eye_palette=slug.eye_palette(seconds)
     geometry_ms=(time.perf_counter()-started)*1000
-    scene=prepare_scene(triangles,slug.background)
+    scene=prepare_scene(triangles,slug.background,fog=slug.fog)
     transfer=None; patch_ms=0.
     if generation is not None:
         from frame_codec import prepare_transfer
@@ -347,7 +349,7 @@ def main(argv=None):
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
     parser.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='scene size; default .60 leaves scanline headroom'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
-    parser.add_argument('--fog',action=argparse.BooleanOptionalAction,default=False,help='fade distant surfaces toward black using existing shading hardware')
+    parser.add_argument('--fog',action=argparse.BooleanOptionalAction,default=False,help='fade distant surfaces toward black using per-pixel inverse depth')
     parser.add_argument('--fog-near',type=float,default=24.,help='camera depth at which fog begins (default 24)')
     parser.add_argument('--fog-far',type=float,default=64.,help='camera depth at which fog reaches black (default 64)')
     parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions per original 18-unit floor width; 0 disables wrapping (default 4)')
@@ -388,8 +390,10 @@ def main(argv=None):
             profile_csv.writeheader()
         if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS):
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
-        if ((slug.lighting and slug.shading=='gouraud') or slug.fog is not None) and not client.get_features()&FEATURE_GOURAUD:
-            raise RuntimeError('Fog and Gouraud shading require the Gouraud-capable FPGA bitstream; rebuild/program or disable fog and use --shading flat')
+        if slug.lighting and slug.shading=='gouraud' and not client.get_features()&FEATURE_GOURAUD:
+            raise RuntimeError('Gouraud shading requires the Gouraud-capable FPGA bitstream; rebuild/program or use --shading flat')
+        if slug.fog is not None and client.get_features()&(FEATURE_PIXEL_FOG|FEATURE_FOG_DITHER)!=(FEATURE_PIXEL_FOG|FEATURE_FOG_DITHER):
+            raise RuntimeError('Per-pixel fog requires the updated FPGA bitstream')
         if slug.floor_repeat and not client.get_features()&FEATURE_WRAP:
             raise RuntimeError('UV wrapping requires the new FPGA bitstream; rebuild/program or use --floor-repeat 0')
         print('Connected:',client.capabilities,'transport:',client.transport_name)

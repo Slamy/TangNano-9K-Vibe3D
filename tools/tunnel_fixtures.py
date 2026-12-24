@@ -36,7 +36,7 @@ def main():
             capture = str(out/f'{name}.rgb565')
             # Reference vertices contain actual geometry only. Empty layout
             # padding must have no effect on scanout or depth.
-            reference.raster(pack_triangles(chosen.triangles(seconds)), BACKGROUND).astype('<u2').tofile(capture)
+            reference.raster(pack_triangles(chosen.triangles(seconds)), BACKGROUND, fog_table=result.scene.fog_table,fog_shift=result.scene.fog_shift).astype('<u2').tofile(capture)
         command(FRAME_STREAM, transfer_payload(result.transfer), capture, tag); base = result.scene
     windows = (11.25,) if args.peak_only else (0., model.spacing/model.speed, 4.3, 15.7)
     if args.segments == 4 and not args.peak_only:

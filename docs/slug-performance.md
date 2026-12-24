@@ -194,19 +194,14 @@ and pulse-width checks pass. The fill-bound and preparation-bound RTL tests
 finish no later than 1,974 clocks, including shader drain. These are simulation
 and placed-build results; display acceptance still requires programming the board.
 
-## Black vertex fog
+## Black per-pixel fog
 
-`--fog` combines host-calculated visibility with the existing lighting values.
-Defaults are `--fog-near 24 --fog-far 64`. Fog changes neither descriptor size
-nor the number of primitives, and it needs no new bitstream or extra commands.
-The sampled large-floor poses have identical conservative raster workload
-estimates with fog enabled and disabled. The nominal-UART RTL run compares
-four fogged slug views plus a mixed-material reference, covering 5,760 lines
-with a maximum of 1,813 clocks and no deadline faults.
-
-The 1,800-frame default-floor offline orbit averaged 2,382.14 request bytes
-with fog versus 2,373.30 without fog, including 30 Hz eye-palette updates.
-The lossless patch contains different lighting values, explaining the extra
-8.84 bytes/frame (about 0.03 ms of UART wire time). Preparation plus patch
-averaged 5.14 ms with fog and 4.92 ms without in these runs; these are host
-measurements, not board update-rate measurements.
+`--fog` enables FPGA fog based on interpolated inverse camera depth, with
+`--fog-near 24 --fog-far 64` by default. The scene sends a 64-entry
+visibility table and a shift byte with each streamed frame. At 3 Mbaud those
+65 bytes add about 0.22 ms of wire time. The table follows the scene's inverse
+depth scale; a 4×4 screen-space pattern distributes the fractional depth
+between its 64 entries. Visibility uses Q7 gain. Lighting
+and geometry are unchanged on the host. The lookup and multiplier are
+pipelined into the fragment shader and do not add per-pixel or per-span
+cycles. A rebuilt bitstream with feature bits 13 and 14 is required.

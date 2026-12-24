@@ -77,13 +77,32 @@ class TunnelTests(unittest.TestCase):
         import serial_fixtures as reference
         model = Tunnel(); reference.ATLAS = decode(*model.atlas())
         t = SPACING/SPEED
-        a = reference.raster(pack_triangles(model.triangles(t-.00001)))
-        b = reference.raster(pack_triangles(model.triangles(t+.00001)))
+        scene_a=prepare_frame(model,t-.00001).scene
+        a = reference.raster(pack_triangles(model.triangles(t-.00001)),fog_table=scene_a.fog_table,fog_shift=scene_a.fog_shift)
+        scene_b=prepare_frame(model,t+.00001).scene
+        b = reference.raster(pack_triangles(model.triangles(t+.00001)),fog_table=scene_b.fog_table,fog_shift=scene_b.fog_shift)
         self.assertLess(np.mean(a != b), .01)
         self.assertGreater(np.mean(a != 0), .65)
         indices, palette = model.atlas()
         self.assertEqual((len(indices), len(palette)), (20480, 512))
         self.assertGreater(len(set(palette[i:i+2] for i in range(0, 512, 2))), 32)
+
+    def test_no_fog_preserves_geometry_and_disables_stream_table(self):
+        fogged, clear = Tunnel(), Tunnel(fog=False)
+        self.assertIsNotNone(fogged.fog)
+        self.assertIsNone(clear.fog)
+        a, b = prepare_frame(fogged, 1.25, generation=0), prepare_frame(clear, 1.25, generation=0)
+        self.assertEqual(a.scene.records, b.scene.records)
+        self.assertIsNotNone(a.scene.fog_table)
+        self.assertIsNone(b.scene.fog_table)
+        self.assertEqual(transfer_payload(a.transfer)[0] & 2, 2)
+        self.assertEqual(transfer_payload(b.transfer)[0] & 2, 0)
+        self.assertEqual(decode_transfer(transfer_payload(b.transfer), None, 0)[0], b.scene.records)
+
+    def test_no_fog_option_reaches_preview(self):
+        with patch.object(Tunnel, 'preview', autospec=True) as preview, contextlib.redirect_stdout(io.StringIO()):
+            main(['--no-fog', '--preview', 'unused.png'])
+        self.assertIsNone(preview.call_args.args[0].fog)
 
     def test_spawned_worker_matches_local(self):
         model = Tunnel(); base = prepare_frame(model, 1.8).scene
@@ -100,7 +119,7 @@ class TunnelTests(unittest.TestCase):
             def __init__(self): self.scene = None; self.generation = 0; self.bases = []
             def __enter__(self): return self
             def __exit__(self, *args): pass
-            def get_features(self): return 8191
+            def get_features(self): return 32767
             def upload_atlas(self, indices, palette):
                 self.uploaded = len(indices), len(palette)
             def status(self): return dict(protocol_errors=0, measured_max=1500, scanline_clipped=False)

@@ -105,24 +105,35 @@ def prepare_transfer(scene, base, generation):
 
 def transfer_payload(transfer):
     s=transfer.scene
-    return struct.pack('<BBHHH',int(transfer.keyframe),len(s.records),s.background,
-                       0 if transfer.keyframe else transfer.base_generation,(transfer.base_generation+1)&65535)+transfer.body
+    table=getattr(s,'fog_table',None)
+    if table is not None and (len(table)!=64 or any(v>128 for v in table)):
+        raise ValueError('fog table must contain 64 gains in 0..128')
+    shift=getattr(s,'fog_shift',12)
+    if table is not None and not 0<=shift<=12: raise ValueError('invalid fog shift')
+    flags=int(transfer.keyframe)|(2 if table is not None else 0)
+    return struct.pack('<BBHHH',flags,len(s.records),s.background,
+                       0 if transfer.keyframe else transfer.base_generation,(transfer.base_generation+1)&65535)+(bytes([shift])+table if table is not None else b'')+transfer.body
 
 
 def decode_transfer(payload, base, generation):
     if len(payload)<8: raise ValueError('short frame header')
     flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
-    if flags>1 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
-    if (flags and bgen!=0) or (not flags and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')
-    if not flags and ((count>64)!=(len(base.records)>64)): raise ValueError('wrong bin stride baseline')
+    if flags>3 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+    keyframe=bool(flags&1)
+    fogged=bool(flags&2)
+    if (keyframe and bgen!=0) or (not keyframe and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')
+    if not keyframe and ((count>64)!=(len(base.records)>64)): raise ValueError('wrong bin stride baseline')
     cursor=8; records=[]
+    if fogged:
+        if len(payload)<73 or payload[8]>12 or any(x>128 for x in payload[9:73]): raise ValueError('invalid fog table')
+        cursor=73
     for _ in range(count):
         if cursor>=len(payload): raise ValueError('missing source')
         source=payload[cursor];cursor+=1
         if source==128: original=ZERO_RECORD
-        elif flags or source>=len(base.records): raise ValueError('invalid source descriptor')
+        elif keyframe or source>=len(base.records): raise ValueError('invalid source descriptor')
         else: original=base.records[source]
         record,cursor=unpatch_words(payload,cursor,original);records.append(record)
-    bins,cursor=unpatch_words(payload,cursor,bytes(600 if count>64 else 480) if flags else bins_image(base))
+    bins,cursor=unpatch_words(payload,cursor,bytes(600 if count>64 else 480) if keyframe else bins_image(base))
     if cursor!=len(payload): raise ValueError('trailing frame data')
     return tuple(records),bins,bg,target

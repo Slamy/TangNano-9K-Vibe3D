@@ -25,6 +25,8 @@ FEATURE_NO_COST_PREDICTION = 512
 FEATURE_VERTEX_COLOR = 1024
 FEATURE_DITHER = 2048
 FEATURE_PRIMITIVES_80 = 4096
+FEATURE_PIXEL_FOG = 8192
+FEATURE_FOG_DITHER = 16384
 MAX_PRIMITIVES = 80
 NO_COST_PREDICTION = 65535
 FRAME_STREAM = 0x16
@@ -121,10 +123,9 @@ class Triangle:
 
 @dataclass(frozen=True)
 class Fog:
-    """Black vertex fog, linear in inverse camera depth between near and far.
+    """Black per-pixel fog, linear in inverse camera depth between near and far.
 
-    Visibility multiplies existing lighting. Triangles use Gouraud interpolation;
-    constant-depth rectangles retain their single-descriptor fast path.
+    The hardware multiplies visibility by the existing lighting.
     """
     near: float = 24.
     far: float = 64.
@@ -148,6 +149,7 @@ class Fog:
         return min(1.,max(0.,(inverse_z-self._inverse_far)*self._scale))
 
     def apply(self,triangles):
+        """Legacy host vertex-fog helper; scene rendering uses the FPGA table."""
         result=[]
         for triangle in triangles:
             vertex_color=any(v.color is not None for v in triangle.vertices)
@@ -227,11 +229,11 @@ def _wrap_region(code):
     return (code&127,(code>>7)&255,1<<(7-((code>>15)&7)),1<<(7-((code>>18)&7)))
 
 
-def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
+def pack_triangles(triangles: list[Triangle], *, return_scale=False):
     if len(triangles) > MAX_PRIMITIVES:
         raise ValueError('at most 80 triangles after clipping')
     if not triangles:
-        return []
+        return ([], 262144.) if return_scale else []
     vertices = [v for t in triangles for v in t.vertices]
     if any(not all(math.isfinite(a) for a in (v.x,v.y,v.inv_z,v.u,v.v)) or v.inv_z <= 0 for v in vertices):
         raise ValueError('vertices must be finite with positive inverse depth')
@@ -343,7 +345,7 @@ def pack_triangles(triangles: list[Triangle]) -> list[bytes]:
                 points=[(x,y,q|(((wrap_code>>(6*i))&63)<<26),u,v) for i,(x,y,q,u,v) in enumerate(points)]
             records.append(struct.pack('<BB',slot,flags)+b''.join(struct.pack('<hhIII',*p) for p in points))
         if not overflow:
-            return records
+            return (records, scale) if return_scale else records
         # Keep a margin for the rounding changes caused by requantization.
         # Repack the ENTIRE scene so depth values remain comparable.
         scale*=min(.9,.98*((1<<31)-1)/peak_gradient)
@@ -485,16 +487,26 @@ class PreparedScene:
     packing_ms: float
     bins: tuple[bytes, ...]
     cache_keys: tuple = ()
+    fog_table: bytes | None = None
+    fog_shift: int = 12
 
 
 def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | None = None) -> PreparedScene:
     """CPU-only work: safe to run on a worker while the serial owner waits."""
     started=time.perf_counter()
-    if fog is not None: triangles=fog.apply(triangles)
-    records=prepare_records(pack_triangles(triangles))
+    if fog is not None and not isinstance(fog,Fog): raise ValueError('fog must be a Fog configuration')
+    quantized,scale=pack_triangles(triangles,return_scale=True)
+    records=prepare_records(quantized)
+    # Scale the table to the fog range, using as many of its 64 entries as
+    # possible. Values above the table saturate to the fully visible entry.
+    near_q=min(262144,scale/fog.near) if fog else 0
+    fog_shift=max(0,min(12,math.floor(math.log2(max(1,near_q)))-5)) if fog else 12
+    step=1<<fog_shift
+    fog_table=None if fog is None else bytes(0 if i==0 else round(128*fog.visibility((i*step)/scale)) for i in range(64))
     struct.pack('<H',background)  # Reject bad backgrounds before any command.
     features=FEATURE_PREPARED | FEATURE_ATLAS
     if len(records)>64: features|=FEATURE_PRIMITIVES_80
+    if fog is not None: features|=FEATURE_PIXEL_FOG | FEATURE_FOG_DITHER
     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
     if any(t.rectangle for t in triangles): features|=FEATURE_RECTANGLE
     if any(t.texture is None or t.light!=1 for t in triangles): features|=FEATURE_MATERIAL
@@ -502,7 +514,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
     if any(v.color is not None for t in triangles for v in t.vertices): features|=FEATURE_VERTEX_COLOR
     if any(t.wrap is not None for t in triangles): features|=FEATURE_WRAP
     bins=tuple(bin_packets(records))
-    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(t.cache_key for t in triangles))
+    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(t.cache_key for t in triangles),fog_table,fog_shift)
 
 
 def initialize_serial_framing(port):
@@ -700,6 +712,7 @@ class Client:
         if scene.features and self.get_features() & scene.features != scene.features:
             raise RuntimeError('scene features require the updated FPGA bitstream; run make gowin and make program')
         if self.transport_name=='stream': return self._present_stream(scene,transfer)
+        if scene.fog_table is not None: raise RuntimeError('per-pixel fog requires frame streaming')
         self._stream_scene=None; self._stream_generation=None
         profile=dict(transport='legacy',primitives=len(scene.records),pack_ms=scene.packing_ms)
         wire_bytes=0

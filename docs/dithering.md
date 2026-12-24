@@ -110,3 +110,13 @@ legacy shader/depth/divider/TMDS arithmetic units pass too. Comparison images
 are under `build/dither/`: `terrain.png`, `terrain-off.png`, `rgb.png` and
 `baseline/rgb.png`. The validated bitstream is installed at `impl/pnr/vibe3d.fs`;
 the board was not programmed during development.
+
+## Fog dithering
+
+Per-pixel fog uses a separate, transposed 4×4 ordered pattern for its depth
+lookup. The four fractional depth bits distribute samples across neighbouring
+visibility-table entries, reducing bands while preserving their spatial mean.
+The pattern is stable in screen coordinates and has no per-pixel cycle or UART
+payload cost. It is independent of RGB565 colour dithering and applies to
+textured, solid and vertex-coloured primitives. Updated clients require fog
+feature bits 13 and 14, because the host samples the fog table at bin boundaries.

@@ -19,9 +19,10 @@ def div(n,d): return (abs(n)//abs(d))*(-1 if (n<0)!=(d<0) else 1)
 
 BAYER=np.array(((0,8,2,10),(12,4,14,6),(3,11,1,9),(15,7,13,5)),dtype=np.int64)
 DITHER_RANK=BAYER[np.arange(480)[:,None]&3,np.arange(RENDER_WIDTH)[None,:]&3]
+FOG_RANK=BAYER[np.arange(RENDER_WIDTH)[None,:]&3,np.arange(480)[:,None]&3]
 
 
-def raster(records,background=0,dither=True):
+def raster(records,background=0,dither=True,fog_table=None,fog_shift=12):
     image=np.full((480,RENDER_WIDTH),background,np.uint16)
     depth=np.zeros((480,RENDER_WIDTH),np.int64)
     for record in records:
@@ -90,6 +91,12 @@ def raster(records,background=0,dither=True):
             gain=128
         else:
             red8=(colors>>11)<<3;green8=((colors>>5)&63)<<2;blue8=(colors&31)<<3
+        if fog_table is not None:
+            # Dither the fractional lookup index with the transposed Bayer tile.
+            scaled=(np.clip(qq,0,262143)<<4)>>fog_shift
+            index=np.minimum(63,(scaled>>4)+(((scaled&15)+FOG_RANK)>>4))
+            fog=np.frombuffer(fog_table,dtype=np.uint8)[index].astype(np.int64)
+            gain=(gain*fog)>>7
         # Midpoint thresholds spread fractional values across a fixed 4x4
         # screen pattern. Exact black/white and integer channel codes remain exact.
         dr=((15-DITHER_RANK)*64+32) if dither else 0

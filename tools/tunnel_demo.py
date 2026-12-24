@@ -45,14 +45,14 @@ def noise(ring, sector, salt=0):
 
 
 class Tunnel:
-    def __init__(self, speed=SPEED, segments=CELLS):
+    def __init__(self, speed=SPEED, segments=CELLS, fog=True):
         if not math.isfinite(speed) or not 0 < speed <= 20:
             raise ValueError('speed must be finite in (0,20]')
         if segments not in (3, 4): raise ValueError('segments must be 3 or 4')
         self.speed = speed
         self.segments = segments
-        self.spacing = 18./segments
-        self.fog = Fog(4., 11.5)
+        self.spacing = 22./segments
+        self.fog = Fog(8., 12.) if fog else None
 
     @staticmethod
     def ring(index, spacing=SPACING):
@@ -101,7 +101,7 @@ class Tunnel:
                 for half, face in enumerate(((a, c, b), (a, d, c))):
                     polygon = clip_polygon(face, lambda p: p[2]-NEAR)
                     polygon = [(RENDER_WIDTH/2+320*RENDER_WIDTH/640*x/z, 240-320*y/z,
-                                1/z, u/z, v/z, gain*self.fog.visibility(1/z))
+                                1/z, u/z, v/z, gain)
                                for x, y, z, u, v, gain in polygon]
                     if len(polygon) < 3: continue
                     a0, b0, c0 = polygon[:3]
@@ -166,7 +166,9 @@ class Tunnel:
         from atlas import decode
         from vibe3d import pack_triangles
         reference.ATLAS = decode(*self.atlas())
-        pixels = reference.raster(pack_triangles(self.triangles(seconds)), BACKGROUND)
+        triangles = self.triangles(seconds)
+        scene = prepare_scene(triangles, BACKGROUND, fog=self.fog)
+        pixels = reference.raster(pack_triangles(triangles), BACKGROUND, fog_table=scene.fog_table,fog_shift=scene.fog_shift)
         rgb = np.stack(((pixels >> 11)*255//31, ((pixels >> 5) & 63)*255//63,
                         (pixels & 31)*255//31), axis=-1).astype('uint8')
         return Image.fromarray(rgb).resize((640, 480), Image.Resampling.NEAREST)
@@ -200,7 +202,7 @@ def prepare_frame(tunnel, seconds, base=None, generation=None):
     if tunnel.segments == 4:
         triangles.extend(Triangle((empty, empty, empty), texture=None, color=0,
                                   cache_key=('tunnel-empty', i)) for i in range(max(0, 65-visible)))
-    scene = prepare_scene(triangles, BACKGROUND)
+    scene = prepare_scene(triangles, BACKGROUND, fog=tunnel.fog)
     transfer = None if generation is None else prepare_transfer(scene, base, generation)
     return Frame(scene, seconds, (time.perf_counter()-started)*1000,
                  (time.process_time()-cpu)*1000, transfer, visible)
@@ -268,6 +270,8 @@ def main(argv=None):
     p.add_argument('--speed', type=float, default=SPEED, help='forward speed in world units/second')
     p.add_argument('--segments', type=int, choices=(3, 4), default=CELLS,
                    help='3: faster mesh (default); 4: denser mesh, requires 80 slots')
+    p.add_argument('--fog', action=argparse.BooleanOptionalAction, default=True,
+                   help='enable distance fog (default); use --no-fog to disable')
     p.add_argument('--profile', action='store_true')
     p.add_argument('--transport', choices=('auto', 'stream', 'legacy'), default='auto')
     p.add_argument('--preview', type=Path, help='save a still image, or a two-second .gif, without a board')
@@ -276,7 +280,7 @@ def main(argv=None):
     if not math.isfinite(args.fps) or args.fps <= 0 or args.baud <= 0 or \
        not math.isfinite(args.duration) or args.duration < 0 or not math.isfinite(args.seconds):
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
-    try: tunnel = Tunnel(args.speed, args.segments)
+    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog)
     except ValueError as error: p.error(str(error))
     if args.preview:
         tunnel.preview(args.preview, args.seconds); print(f'Wrote {args.preview}'); return

@@ -14,7 +14,7 @@ All three vertices must provide an RGB565 integer. RGB channels interpolate
 independently and affinely in screen space, as in traditional Gouraud colour
 shading. Depth still uses its existing independent inverse-depth plane.
 `Vertex.light` and `Triangle.light` multiply vertex colours on the host before
-interpolation, so lighting and black fog also work without extra FPGA math.
+interpolation. Per-pixel black fog subsequently multiplies those colours in the FPGA.
 This mode activates automatically when colours are present; setting
 `Triangle.gouraud=True` is optional. `Triangle.color` is unused in this mode.
 RGB565 channel values are rounded after host lighting, then interpolated with

@@ -8,7 +8,7 @@ The camera flies forward through an irregular eight-sided tunnel, following
 gentle bends with a little banking and drift. Rock vertices and UV coordinates
 stay fixed in world space; sections pass behind the camera and new sections
 appear beyond the black fog. A camera-mounted headlamp supplies ambient and
-diffuse Gouraud lighting. The shader's normal ordered dithering is retained.
+diffuse Gouraud lighting. The FPGA applies fog per pixel using interpolated inverse depth, beginning at camera depth 5 and reaching black at depth 12, and retains ordered dithering. The demo requires the fog-capable bitstream and streaming transport.
 
 A deterministic procedural rock texture uses a repeating 128×128 region of
 the existing 128×160 indexed atlas. Periodic texture warping, irregular stone
@@ -37,14 +37,17 @@ python3 tools/tunnel_demo.py --preview build/tunnel/still.png --seconds 1
 python3 tools/tunnel_demo.py --preview build/tunnel/flythrough.gif
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --speed 4 --duration 20 --profile
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --segments 4 --profile
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --no-fog
 python3 tools/tunnel_demo.py --benchmark
 ```
 
+`--no-fog` disables distance fog for the live demo, previews and benchmarks;
+`--fog` restores it. Without fog, the far end of each generated tunnel section
+can become visible.
+
 `--speed` is forward speed in world units/second; the default is 2.4.
 `--seconds` sets the starting animation time. A GIF preview contains two
-seconds at 12 FPS; other preview formats save one image. Previews use the
-independent software rasterizer. `--transport legacy` permits protocol
-comparison; streaming is selected automatically when supported.
+seconds at 12 FPS; other preview formats save one image. Previews use the independent software rasterizer. Fog requires streaming, which is selected automatically when supported. Without fog, legacy transport is also available.
 
 ## Validation
 

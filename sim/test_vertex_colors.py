@@ -76,7 +76,8 @@ class VertexColorTests(unittest.TestCase):
         for original,result in zip(t.vertices,shaded.vertices):
             self.assertEqual(original.color,result.color)
             self.assertAlmostEqual(result.light,.5*fog.visibility(original.inv_z))
-        self.assertNotEqual(prepare_scene([t]).records,prepare_scene([t],fog=fog).records)
+        self.assertEqual(prepare_scene([t]).records,prepare_scene([t],fog=fog).records)
+        self.assertIsNotNone(prepare_scene([t],fog=fog).fog_table)
 
 
 if __name__=='__main__': unittest.main()

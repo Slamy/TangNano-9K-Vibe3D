@@ -14,6 +14,9 @@ module frame_stream (
     output reg [2:0] header_index,
     output reg done,replay,
     output reg [3:0] error,
+    output wire fog_write,fog_shift_write,
+    output wire [5:0] fog_address,
+    output wire [7:0] fog_data,
     output reg read_valid,
     output wire read_bin,
     output reg [10:0] read_address,
@@ -24,23 +27,31 @@ module frame_stream (
     output reg [10:0] write_address,
     output wire [31:0] write_data
 );
-    localparam [3:0] IDLE=4'd0;
-    localparam [3:0] HEADER=4'd1;
-    localparam [3:0] SOURCE=4'd2;
-    localparam [3:0] CONTROL=4'd3;
-    localparam [3:0] RUN=4'd4;
-    localparam [3:0] LOAD=4'd5;
-    localparam [3:0] READ_LO=4'd6;
-    localparam [3:0] WAIT_LO=4'd7;
-    localparam [3:0] READ_HI=4'd8;
-    localparam [3:0] WAIT_HI=4'd9;
-    localparam [3:0] FIND=4'd10;
-    localparam [3:0] LITERAL=4'd11;
-    localparam [3:0] WRITE_LO=4'd12;
-    localparam [3:0] WRITE_HI=4'd13;
-    localparam [3:0] ADVANCE=4'd14;
-    localparam [3:0] FINISH=4'd15;
-    reg [3:0] state;
+    localparam [4:0] IDLE=5'd0;
+    localparam [4:0] HEADER=5'd1;
+    localparam [4:0] SOURCE=5'd2;
+    localparam [4:0] CONTROL=5'd3;
+    localparam [4:0] RUN=5'd4;
+    localparam [4:0] LOAD=5'd5;
+    localparam [4:0] READ_LO=5'd6;
+    localparam [4:0] WAIT_LO=5'd7;
+    localparam [4:0] READ_HI=5'd8;
+    localparam [4:0] WAIT_HI=5'd9;
+    localparam [4:0] FIND=5'd10;
+    localparam [4:0] LITERAL=5'd11;
+    localparam [4:0] WRITE_LO=5'd12;
+    localparam [4:0] WRITE_HI=5'd13;
+    localparam [4:0] ADVANCE=5'd14;
+    localparam [4:0] FINISH=5'd15;
+    localparam [4:0] FOG=5'd16;
+    reg [4:0] state;
+    reg fog_enabled;
+    reg fog_gain_bad,fog_shift_bad;
+    reg [6:0] fog_cursor;
+    assign fog_shift_write=(state==FOG) && byte_accept && fog_cursor==0 && !fog_shift_bad;
+    assign fog_write=(state==FOG) && byte_accept && fog_cursor!=0 && !fog_gain_bad;
+    assign fog_address=fog_cursor[5:0]-1'b1;
+    assign fog_data=byte_data;
     reg keyframe,source_zero,is_bin,second;
     reg target_large,active_large;
     // Header counts settle well before patches; decode their layout once.
@@ -64,7 +75,7 @@ module frame_stream (
     reg [1:0] lane;
     reg [15:0] next_generation;
     always @(posedge clk) next_generation<=generation+16'd1;
-    wire takes_byte=(state==HEADER) || (state==SOURCE) || (state==CONTROL) || (state==RUN) || (state==LITERAL) || (state==FINISH);
+    wire takes_byte=(state==HEADER) || (state==FOG) || (state==SOURCE) || (state==CONTROL) || (state==RUN) || (state==LITERAL) || (state==FINISH);
     assign need_byte=takes_byte;
     wire byte_accept=byte_valid && byte_primed;
     assign byte_pop=byte_accept && takes_byte;
@@ -94,7 +105,7 @@ module frame_stream (
         if(reset) begin read_address<=0;write_address<=0;word_buffer<=0;end
         else begin
             if(state==LOAD) write_address<=is_bin ? {2'd0,word_index,1'b0} :
-                ({4'd0,record_index}<<4)+({4'd0,record_index}<<3)+word_index;
+                ({5'd0,record_index}<<4)+({5'd0,record_index}<<3)+word_index;
             else if(state==WRITE_LO && is_bin) write_address[0]<=1;
             if((state==LOAD)) read_address<=is_bin ? {2'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
             else if((state==WAIT_LO) && read_response && is_bin) read_address[0]<=1;
@@ -106,7 +117,8 @@ module frame_stream (
         // Arithmetic and comparisons finish here, ahead of the FSM enables.
         byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
         source_bad<=keyframe || byte_data>=80 || byte_data>=active_count;
-        flag_bad<=byte_data>1;count_bad<=byte_data>80;
+        flag_bad<=byte_data>3;count_bad<=byte_data>80;
+        fog_gain_bad<=byte_data>128;fog_shift_bad<=byte_data>12;
         run_count_bad<=byte_data==0 || byte_data>8;
         run_end<={1'b0,word_index}+{byte_data,1'b0};
         base_low_match<=byte_data==generation[7:0];base_high_match<=byte_data==generation[15:8];
@@ -137,7 +149,7 @@ module frame_stream (
     always @(posedge clk) begin
         if(reset || abort) begin
             state<=IDLE;done<=0;error<=0;replay<=0;header_cursor<=0;
-            keyframe<=0;source_zero<=0;is_bin<=0;second<=0;source_base<=0;record_index<=0;
+            keyframe<=0;fog_enabled<=0;fog_cursor<=0;source_zero<=0;is_bin<=0;second<=0;source_base<=0;record_index<=0;
             word_index<=0;mask<=0;high_mask<=0;run_words<=0;lane<=0;
             target_next_low<=0;target_current_low<=0;base_low_ok<=0;base_ok<=0;
         end else if(start) begin
@@ -149,7 +161,7 @@ module frame_stream (
             HEADER: begin state<=HEADER; if(byte_accept) begin
                 header_cursor<=header_cursor+1'b1;
                 case(header_cursor)
-                    0: if(flag_bad) fail(2); else keyframe<=byte_data[0];
+                    0: if(flag_bad) fail(2); else begin keyframe<=byte_data[0];fog_enabled<=byte_data[1];end
                     1: if(count_bad) fail(4);
                     4: base_low_ok<=keyframe ? byte_zero : (active_valid && base_low_match && (target_large==active_large));
                     5: base_ok<=base_low_ok && (keyframe ? byte_zero : base_high_match);
@@ -157,7 +169,7 @@ module frame_stream (
                     7: begin
                         if(target_next_low && next_high_match && base_ok) begin
                             is_bin<=scene_empty;source_zero<=keyframe;
-                            state<=scene_empty ? CONTROL : SOURCE;
+                            fog_cursor<=0;state<=fog_enabled ? FOG : (scene_empty ? CONTROL : SOURCE);
                         end else if(target_current_low && current_high_match && active_valid) begin
                             replay<=1;done<=1;state<=FINISH;
                         end else fail(7);
@@ -166,6 +178,11 @@ module frame_stream (
                 endcase
             end
             end
+            FOG: begin state<=FOG; if(byte_accept) begin
+                if((fog_cursor==0 && fog_shift_bad) || (fog_cursor!=0 && fog_gain_bad)) fail(2);
+                else if(fog_cursor==64) state<=scene_empty ? CONTROL : SOURCE;
+                else fog_cursor<=fog_cursor+1'b1;
+            end end
             SOURCE: begin state<=SOURCE; if(byte_accept) begin
                 if(source_zero_byte) source_zero<=1;
                 else if(source_bad) fail(2);

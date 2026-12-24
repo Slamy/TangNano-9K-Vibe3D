@@ -1,18 +1,81 @@
 #!/usr/bin/env python3
-"""Black fog uses existing material/light fields without changing coverage."""
+"""Per-pixel inverse-depth fog and its streamed scene representation."""
 from pathlib import Path
 import math
 import sys
 import unittest
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from vibe3d import Fog,Vertex,Triangle,prepare_scene,pack_triangles,FEATURE_GOURAUD
+from vibe3d import Client,Fog,Vertex,Triangle,prepare_scene,pack_triangles,FEATURE_GOURAUD,FEATURE_PIXEL_FOG,FEATURE_FOG_DITHER
 from slug_demo import Slug,prepare_frame
 from slug_fixtures import budget_bound
 import serial_fixtures as reference
+from frame_codec import prepare_transfer,transfer_payload,decode_transfer,bins_image
 
 
 class FogTests(unittest.TestCase):
+    def test_scene_table_tracks_final_depth_scale_and_preserves_geometry(self):
+        fog=Fog(2,10)
+        for peak in (.05,.5,2.):
+            tri=Triangle((Vertex(10,10,peak),Vertex(300,10,peak*.5),Vertex(10,300,peak*.2)),texture=None,color=0xffff)
+            raw,scale=pack_triangles([tri],return_scale=True)
+            normal=prepare_scene([tri]);scene=prepare_scene([tri],fog=fog)
+            self.assertEqual(normal.records,scene.records)
+            self.assertEqual(len(scene.fog_table),64)
+            for i,gain in enumerate(scene.fog_table):
+                self.assertEqual(gain,0 if i==0 else round(128*fog.visibility((i*(1<<scene.fog_shift))/scale)))
+            wire=transfer_payload(prepare_transfer(scene,None,7))
+            self.assertEqual(wire[0],3);self.assertEqual(wire[8],scene.fog_shift);self.assertEqual(wire[9:73],scene.fog_table)
+            self.assertEqual(decode_transfer(wire,None,7),(scene.records,bins_image(scene),0,8))
+            invalid=bytearray(wire);invalid[9]=129
+            with self.assertRaises(ValueError): decode_transfer(invalid,None,7)
+            invalid=bytearray(wire);invalid[8]=13
+            with self.assertRaises(ValueError): decode_transfer(invalid,None,7)
+
+    def test_distant_fog_range_uses_table_precision(self):
+        triangle=Triangle((Vertex(0,0,1/24),Vertex(200,0,1/64),Vertex(0,200,1/40)),texture=None)
+        scene=prepare_scene([triangle],fog=Fog(24,64))
+        self.assertGreaterEqual(len(set(scene.fog_table)),20)
+
+
+    def test_old_fog_firmware_is_rejected_before_upload(self):
+        vertices=(Vertex(10,10,.5),Vertex(100,10,.25),Vertex(10,100,.1))
+        scene=prepare_scene([Triangle(vertices,texture=None)],fog=Fog(2,10))
+        self.assertTrue(scene.features & FEATURE_FOG_DITHER)
+        client=Client.__new__(Client)
+        client._features=16383
+        with self.assertRaisesRegex(RuntimeError,'updated FPGA bitstream'):
+            client.present_prepared(scene)
+
+    def test_fractional_depth_dither_preserves_spatial_average(self):
+        ranks=reference.FOG_RANK[:4,:4]
+        self.assertEqual(sorted(ranks.flat),list(range(16)))
+        for fraction in range(16):
+            index=20+((fraction+ranks)>>4)
+            self.assertAlmostEqual(float(index.mean()),20+fraction/16)
+        # The fog pattern is decorrelated from output RGB565 rounding.
+        self.assertFalse(np.array_equal(ranks,reference.DITHER_RANK[:4,:4]))
+
+    def test_flat_surface_blends_fog_bins_in_screen_space(self):
+        table=bytes([0]*21+[128]*43)
+        for fraction,white in ((0,0),(4,4),(8,8),(12,12),(16,16)):
+            q=(20*256+fraction*16)/262144
+            vertices=(Vertex(16,16,q),Vertex(64,16,q),Vertex(16,64,q))
+            tri=Triangle(vertices,texture=None,color=0xffff,rectangle=True)
+            pixels=reference.raster(pack_triangles([tri]),fog_table=table,fog_shift=8)
+            tile=pixels[24:28,24:28]
+            self.assertEqual(int(np.count_nonzero(tile==0xffff)),white)
+            self.assertEqual(int(np.count_nonzero(tile==0)),16-white)
+
+    def test_fog_transition_is_per_pixel_and_disabled_path_is_unchanged(self):
+        vertices=(Vertex(20,20,.5),Vertex(620,20,.1),Vertex(20,460,.1))
+        tri=Triangle(vertices,texture=None,color=0xffff)
+        records=pack_triangles([tri]);scene=prepare_scene([tri],fog=Fog(2,10))
+        normal=reference.raster(records); fogged=reference.raster(records,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
+        self.assertEqual(int(normal[30,30]),0xffff)
+        self.assertNotEqual(int(fogged[30,30]),int(fogged[30,400]))
+        self.assertEqual(reference.raster(records,fog_table=bytes([128]*64)).tobytes(),normal.tobytes())
+
     def test_range_and_visibility(self):
         fog=Fog(2,10)
         for depth,expected in ((1,1),(2,1),(4,.375),(10,0),(20,0)):
@@ -37,7 +100,9 @@ class FogTests(unittest.TestCase):
                 np.testing.assert_allclose([v.light for v in result.vertices],expected)
                 self.assertEqual([(v.x,v.y,v.inv_z,v.u,v.v) for v in vertices],
                                  [(v.x,v.y,v.inv_z,v.u,v.v) for v in result.vertices])
-                self.assertTrue(prepare_scene([original],fog=fog).features&FEATURE_GOURAUD)
+                scene=prepare_scene([original],fog=fog)
+                self.assertTrue(scene.features&FEATURE_PIXEL_FOG)
+                self.assertEqual(scene.records,prepare_scene([original]).records)
 
     def test_rectangles_and_fully_clear_faces_keep_fast_path(self):
         vertices=(Vertex(10,10,.2),Vertex(100,10,.2,1,0),Vertex(10,100,.2,0,1))
