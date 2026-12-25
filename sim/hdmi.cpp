@@ -111,9 +111,9 @@ int main(int argc,char** argv) {
                         for(unsigned n=0;n<14;n++) checksum+=bytes[n];
                         require((checksum&255)==0,"AVI checksum");
                         require((bytes[1]>>5)==0 && (bytes[1]&16),"RGB/active-format flags");
-                        require(((bytes[2]>>4)&3)==1 && (bytes[2]&15)==8,"16:9 picture/active aspect");
+                        require(((bytes[2]>>4)&3)==1 && (bytes[2]&15)==8,"4:3 picture/active aspect");
                         require(((bytes[3]>>2)&3)==2,"full RGB quantization flag");
-                        require(bytes[4]==1 && (bytes[5]&15)==0,"VIC 3 / no pixel repetition");
+                        require(bytes[4]==1 && (bytes[5]&15)==0,"VIC 1 / no pixel repetition");
                         packets++; state=DATA_TRAIL; guard=0;
                     }
                     break;

@@ -1,5 +1,5 @@
 `timescale 1ns / 1ps
-// Minimal RGB HDMI transmitter for CTA VIC 3. One AVI InfoFrame per frame
+// Minimal RGB HDMI transmitter for CTA VIC 1. One AVI InfoFrame per frame
 // identifies 720x480 as 16:9; no audio, pixel repetition, or HDCP is emitted.
 module hdmi_tx (
     input wire clk,
@@ -27,8 +27,8 @@ module hdmi_tx (
         end
     endfunction
     // AVI v2, length 13: RGB, underscan, active format = picture format,
-    // picture aspect 16:9, full RGB range, VIC 3, no pixel repetition.
-    // PB0=0x2a makes HB0+HB1+HB2+PB0..PB13 zero modulo 256.
+    // picture aspect 4:3, full RGB range, VIC 1, no pixel repetition.
+    // PB0=0x3c makes HB0+HB1+HB2+PB0..PB13 zero modulo 256.
     localparam [23:0] AVI_HEADER = 24'h0d0282;
     localparam [55:0] AVI_SUB0 = 56'h0000010818123c;
     localparam [31:0] HEADER_CODEWORD = {bch({32'b0, AVI_HEADER}, 24), AVI_HEADER};
