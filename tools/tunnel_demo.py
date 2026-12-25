@@ -19,6 +19,8 @@ from vibe3d import (BAUD, RENDER_WIDTH, MAX_PRIMITIVES, Client, Fog, PreparedSce
                     FEATURE_HOMOGENEOUS, prepare_record)
 
 BACKGROUND = 0
+SOLID_GREY = 0xbdf7
+GUARD_PADDING = 2  # 2/16 pixel per axis; fills shared-edge rounding gaps.
 SECTORS = 8
 CELLS = 3
 SPACING = 6.
@@ -46,17 +48,31 @@ def noise(ring, sector, salt=0):
     return (value ^ (value >> 16))/0xffffffff
 
 
+def parse_background(value):
+    """Convert a named colour or #RRGGBB colour to RGB565."""
+    from PIL import ImageColor
+    try:
+        r,g,b=ImageColor.getcolor(value,'RGB')
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('use a colour name or #RRGGBB') from error
+    return ((r>>3)<<11)|((g>>2)<<5)|(b>>3)
+
+
 class Tunnel:
-    def __init__(self, speed=SPEED, segments=CELLS, fog=True, guard_band=True, homogeneous=False):
+    def __init__(self, speed=SPEED, segments=CELLS, fog=True, guard_band=True, homogeneous=False, solid=False, gouraud=True, background=BACKGROUND):
         if not math.isfinite(speed) or not 0 < speed <= 20:
             raise ValueError('speed must be finite in (0,20]')
         if segments not in (3, 4): raise ValueError('segments must be 3 or 4')
+        if not isinstance(background,int) or not 0<=background<=65535: raise ValueError('background must be RGB565')
         self.speed = speed
         self.segments = segments
         self.spacing = 22./segments
         self.fog = Fog(8., 12.) if fog else None
         self.guard_band = guard_band
         self.homogeneous = homogeneous and RENDER_WIDTH==640
+        self.solid = solid
+        self.gouraud = gouraud
+        self.background = background
 
     @staticmethod
     def ring(index, spacing=SPACING):
@@ -98,11 +114,13 @@ class Tunnel:
             row.append((*row[0][:3], SECTORS*.75, row[0][4], row[0][5]))
             vertices.append(row)
         triangles = []; near_faces = {}
+        material = dict(texture=None, color=SOLID_GREY) if self.solid else dict(wrap=(0,0,128,128))
         for k in range(self.segments):
             for j in range(SECTORS):
                 a, b = vertices[k][j:j+2]
                 d, c = vertices[k+1][j:j+2]
                 for half, face in enumerate(((a, c, b), (a, d, c))):
+                    lighting = dict(gouraud=self.gouraud, light=1. if self.gouraud else sum(p[5] for p in face)/3)
                     # Keep one interpolation model throughout a face's
                     # lifetime, including before it reaches the near plane.
                     if return_faces and max(p[2] for p in face)>=NEAR:
@@ -121,12 +139,12 @@ class Tunnel:
                         # the original clipping and fan triangulation path.
                         candidate=tuple(Vertex(x,y,q,uq/q,vq/q,min(1.,max(0.,gain)))
                                         for x,y,q,uq,vq,gain in polygon)
-                        ordered=guard_band_order(candidate)
+                        ordered=guard_band_order(candidate,edge_padding=GUARD_PADDING)
                         if ordered:
                             xy=[(round(v.x*16),round(v.y*16)) for v in ordered]
                             area=(xy[1][0]-xy[0][0])*(xy[2][1]-xy[0][1])-(xy[2][0]-xy[0][0])*(xy[1][1]-xy[0][1])
                             if area>=16:
-                                triangles.append(Triangle(ordered,gouraud=True,wrap=(0,0,128,128),
+                                triangles.append(Triangle(ordered,**lighting,**material,
                                                           cache_key=('tunnel',first+k,j,half,0),guard_band=True))
                                 continue
                     for distance in (lambda p: p[0], lambda p: RENDER_WIDTH-p[0],
@@ -141,7 +159,7 @@ class Tunnel:
                         vs = tuple(Vertex(min(RENDER_WIDTH, max(0., x)), min(480., max(0., y)),
                                           q, uq/q, vq/q, min(1., max(0., gain)))
                                    for x, y, q, uq, vq, gain in points)
-                        triangles.append(Triangle(vs, gouraud=True, wrap=(0, 0, 128, 128),
+                        triangles.append(Triangle(vs, **lighting, **material,
                                                   cache_key=('tunnel', first+k, j, half, fan)))
         if len(triangles) > MAX_PRIMITIVES:
             raise ValueError(f'clipped tunnel exceeds {MAX_PRIMITIVES} primitives')
@@ -196,11 +214,8 @@ class Tunnel:
                              for i in range(max(0,65-len(triangles))))
         scene=prepare_frame(self,seconds).scene
         raw=pack_triangles(triangles)
-        if self.homogeneous:
-            from homogeneous_reference import render_tunnel
-            pixels=render_tunnel(scene,triangles,raw,reference.ATLAS)
-        else:
-            pixels=reference.raster(raw,BACKGROUND,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
+        from homogeneous_reference import render_tunnel
+        pixels=render_tunnel(scene,triangles,raw,reference.ATLAS)
         rgb = np.stack(((pixels >> 11)*255//31, ((pixels >> 5) & 63)*255//63,
                         (pixels & 31)*255//31), axis=-1).astype('uint8')
         return Image.fromarray(rgb).resize((640, 480), Image.Resampling.NEAREST)
@@ -240,6 +255,10 @@ def prepare_frame(tunnel, seconds, base=None, generation=None):
     removed=0
     def build_records(quantized,scale):
         nonlocal removed
+        if not near_faces:
+            records=tuple(prepare_record(p,guard_padding=GUARD_PADDING if t.guard_band else 0)
+                          for t,p in zip(triangles,quantized))
+            return records,tuple(t.cache_key for t in triangles),0
         from homogeneous import encode_geometry,source_planes,copy_planes
         counts=Counter(tuple(t.cache_key[1:4]) for t in triangles if t.cache_key[0]=='tunnel')
         groups={}
@@ -253,8 +272,10 @@ def prepare_frame(tunnel, seconds, base=None, generation=None):
                 records.append(descriptor);keys.append(triangle.cache_key);continue
             key=tuple(triangle.cache_key[1:4])
             if key in handled:continue
-            descriptor=prepare_record(packed)
-            if key in near_faces and key not in planes and key not in failed:
+            descriptor=prepare_record(packed,guard_padding=GUARD_PADDING if triangle.guard_band else 0)
+            if (key in near_faces and key not in planes and key not in failed and
+                    len({record[0]&3 for record in groups[key]})==1 and
+                    ((packed[0]&3) in (1,2))==tunnel.gouraud):
                 try:planes[key]=source_planes(near_faces[key],descriptor,scale)
                 except (ValueError,OverflowError,ZeroDivisionError):failed.add(key)
             if key in planes:
@@ -275,8 +296,7 @@ def prepare_frame(tunnel, seconds, base=None, generation=None):
             while len(records)<65:
                 keys.append(('homogeneous-empty',len(records)));records.append(empty_record)
         return tuple(records),tuple(keys),FEATURE_HOMOGENEOUS if removed else 0
-    scene=prepare_scene(triangles,BACKGROUND,fog=tunnel.fog,
-                        _record_builder=build_records if near_faces else None)
+    scene=prepare_scene(triangles,tunnel.background,fog=tunnel.fog,_record_builder=build_records)
     visible-=removed
     transfer = None if generation is None else prepare_transfer(scene, base, generation)
     return Frame(scene, seconds, (time.perf_counter()-started)*1000,
@@ -352,6 +372,11 @@ def main(argv=None):
                    help='experiment with homogeneous edges (may cause texture or lighting shimmer)')
     p.add_argument('--fog', action=argparse.BooleanOptionalAction, default=True,
                    help='enable distance fog (default); use --no-fog to disable')
+    p.add_argument('--solid', action='store_true', help='use solid grey tunnel walls')
+    p.add_argument('--gouraud', action=argparse.BooleanOptionalAction, default=True,
+                   help='interpolate vertex lighting (default); --no-gouraud uses flat lighting')
+    p.add_argument('--background', type=parse_background, default=BACKGROUND, metavar='COLOR',
+                   help='background colour name or #RRGGBB (default: black)')
     p.add_argument('--profile', action='store_true')
     p.add_argument('--transport', choices=('auto', 'stream', 'legacy'), default='auto')
     p.add_argument('--preview', type=Path, help='save a still image, or a two-second .gif, without a board')
@@ -360,7 +385,7 @@ def main(argv=None):
     if not math.isfinite(args.fps) or args.fps <= 0 or args.baud <= 0 or \
        not math.isfinite(args.duration) or args.duration < 0 or not math.isfinite(args.seconds):
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
-    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous)
+    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous, solid=args.solid, gouraud=args.gouraud, background=args.background)
     except ValueError as error: p.error(str(error))
     if args.preview:
         tunnel.preview(args.preview, args.seconds); print(f'Wrote {args.preview}'); return
@@ -382,7 +407,7 @@ def main(argv=None):
             latency = usb_latency_timer(port)
             if latency is not None:
                 print(f'USB serial latency timer: {latency} ms (driver setting; read only)')
-        client.upload_atlas(*tunnel.atlas())
+        if not tunnel.solid: client.upload_atlas(*tunnel.atlas())
         initial = client.status(); stream = client.transport_name == 'stream'
         if args.profile:
             print(f'Peak before first tunnel frame: {initial["measured_max"]}/2000 clocks '

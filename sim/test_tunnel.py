@@ -14,8 +14,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 from atlas import decode
 from frame_codec import bins_image, decode_transfer, transfer_payload
-from tunnel_demo import Tunnel, SPACING, SPEED, NEAR, prepare_frame, init_worker, worker_frame, main
-from vibe3d import RENDER_WIDTH, Vertex, Triangle, Client, FEATURE_HOMOGENEOUS, pack_triangles, prepare_scene, guard_band_order
+from tunnel_demo import Tunnel, SPACING, SPEED, NEAR, SOLID_GREY, parse_background, prepare_frame, init_worker, worker_frame, main
+from vibe3d import RENDER_WIDTH, Vertex, Triangle, Client, FEATURE_GOURAUD, FEATURE_HOMOGENEOUS, pack_triangles, prepare_scene, guard_band_order
 from demo_timing import usb_latency_timer
 
 
@@ -137,6 +137,84 @@ class TunnelTests(unittest.TestCase):
             main(['--no-fog', '--no-guard-band', '--preview', 'unused.png'])
         self.assertIsNone(preview.call_args.args[0].fog)
         self.assertFalse(preview.call_args.args[0].guard_band)
+
+    def test_solid_material_keeps_gouraud_and_geometry(self):
+        textured=Tunnel().triangles(0.5);solid=Tunnel(solid=True).triangles(0.5)
+        self.assertEqual(len(textured),len(solid))
+        for a,b in zip(textured,solid):
+            self.assertEqual(a.vertices,b.vertices)
+            self.assertTrue(a.gouraud and b.gouraud)
+            self.assertEqual((b.texture,b.color,b.wrap),(None,SOLID_GREY,None))
+        scene=prepare_frame(Tunnel(solid=True,homogeneous=True),0).scene
+        self.assertTrue(scene.features & FEATURE_HOMOGENEOUS)
+        self.assertTrue(any(key[0]=='homogeneous' for key in scene.cache_keys))
+
+    def test_solid_option_reaches_preview(self):
+        with patch.object(Tunnel,'preview',autospec=True) as preview, contextlib.redirect_stdout(io.StringIO()):
+            main(['--solid','--homogeneous','--preview','unused.png'])
+        self.assertTrue(preview.call_args.args[0].solid)
+        self.assertTrue(preview.call_args.args[0].homogeneous)
+
+    def test_flat_lighting_with_both_materials_and_homogeneous_edges(self):
+        for solid in (False,True):
+            model=Tunnel(solid=solid,gouraud=False,homogeneous=True)
+            triangles=model.triangles(.5);smooth=Tunnel(solid=solid).triangles(.5)
+            self.assertEqual([t.vertices for t in triangles],[t.vertices for t in smooth])
+            self.assertTrue(all(not t.gouraud and 0<=t.light<=1 for t in triangles))
+            self.assertGreater(len({round(t.light,3) for t in triangles}),1)
+            scene=prepare_frame(model,0).scene
+            self.assertFalse(scene.features & FEATURE_GOURAUD)
+            self.assertTrue(scene.features & FEATURE_HOMOGENEOUS)
+            self.assertTrue(any(key[0]=='homogeneous' for key in scene.cache_keys))
+
+    def test_no_gouraud_option_reaches_preview(self):
+        with patch.object(Tunnel,'preview',autospec=True) as preview, contextlib.redirect_stdout(io.StringIO()):
+            main(['--solid','--homogeneous','--no-gouraud','--preview','unused.png'])
+        self.assertFalse(preview.call_args.args[0].gouraud)
+
+    def test_background_colour_is_preserved_in_scene_and_stream(self):
+        import argparse
+        import numpy as np
+        from homogeneous_reference import render_tunnel
+        pink=parse_background('pink')
+        self.assertEqual(pink,parse_background('#ffc0cb'))
+        self.assertEqual(parse_background('#ff00ff'),0xf81f)
+        with self.assertRaises(argparse.ArgumentTypeError):parse_background('not-a-colour')
+        with self.assertRaises(ValueError):Tunnel(background=65536)
+        for homogeneous in (False,True):
+            frame=prepare_frame(Tunnel(background=pink,homogeneous=homogeneous),0,generation=0)
+            self.assertEqual(frame.scene.background,pink)
+            self.assertEqual(decode_transfer(transfer_payload(frame.transfer),None,0)[2],pink)
+        empty=prepare_scene([],background=pink)
+        self.assertTrue(np.all(render_tunnel(empty,[],[],None)==pink))
+
+    def test_background_option_reaches_preview(self):
+        with patch.object(Tunnel,'preview',autospec=True) as preview, contextlib.redirect_stdout(io.StringIO()):
+            main(['--background','pink','--homogeneous','--preview','unused.png'])
+        self.assertEqual(preview.call_args.args[0].background,parse_background('pink'))
+
+    def test_guard_band_covers_clipped_reference_at_shared_edges(self):
+        import numpy as np
+        from homogeneous_reference import homogeneous_mask,triangle_mask
+        reproduced=False
+        for segments,seconds in ((3,1.5),(3,2.5),(4,5.)):
+            clipped=Tunnel(segments=segments,solid=True,fog=False,guard_band=False)
+            expected=np.zeros((480,640),bool)
+            for record in pack_triangles(clipped.triangles(seconds)):
+                expected |= triangle_mask(record)
+            for enabled in (False,True):
+                model=Tunnel(segments=segments,solid=True,fog=False,homogeneous=enabled)
+                triangles=model.triangles(seconds);raw=pack_triangles(triangles)
+                lookup={t.cache_key:r for t,r in zip(triangles,raw)}
+                old=np.zeros_like(expected);actual=np.zeros_like(expected)
+                for record in raw:old |= triangle_mask(record)
+                scene=prepare_frame(model,seconds).scene
+                for key,descriptor in zip(scene.cache_keys,scene.records):
+                    if key[0]=='homogeneous':actual |= homogeneous_mask(descriptor)
+                    elif key[0]=='tunnel':actual |= triangle_mask(lookup[key],descriptor)
+                reproduced |= bool(np.any(expected & ~old))
+                self.assertFalse(np.any(expected & ~actual),f'coverage gap at {segments=}, {seconds=}, {enabled=}')
+        self.assertTrue(reproduced,'test poses should reproduce the original gaps')
 
     def test_spawned_worker_matches_local(self):
         model = Tunnel(); base = prepare_frame(model, 1.8).scene

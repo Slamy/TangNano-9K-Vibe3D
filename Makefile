@@ -201,6 +201,11 @@ build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py
 tunnel-dense: tunnel-host build/tunnel/dense/scene.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 7 build/tunnel/dense/scene.commands --profile --max-cycles=1800 | tee build/tunnel/dense/rtl-test.log
 
+.PHONY: tunnel-seams
+tunnel-seams: build/serial_obj/Vserial_harness
+	$(PYTHON) tools/tunnel_seam_fixtures.py
+	build/serial_obj/Vserial_harness 7 build/tunnel-seams/scene.commands --profile --max-cycles=1980
+
 .PHONY: uart4m-unit
 build/uart4m_obj/Vuart4m: rtl/uart.sv sim/uart4m.sv | build
 	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal --top-module uart4m --Mdir build/uart4m_obj rtl/uart.sv sim/uart4m.sv > build/uart4m_compile.log 2>&1

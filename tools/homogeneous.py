@@ -92,9 +92,9 @@ def source_planes(face, template, scale):
     planes=[qplane,solve([p[3]-bu for p in face]),solve([p[4]-bv for p in face])]
     light=solve([p[5]*p[2] for p in face])
     w=list(struct.unpack('<24I',template));ox=(w[1]&0x3fff)/16;oy=((w[1]>>16)&0x1fff)/16
-    if (w[17]&3)!=1:raise ValueError('source plane needs Gouraud texture')
+    mode=w[17]&3
     _,polygon=clipped_face(face)
-    for i,plane in enumerate(planes):
+    for i,plane in enumerate(planes[:1] if mode&2 else planes):
         # A whole additional tile period is visually equivalent, but keeps
         # wrapped UVs positive at source edges and avoids flipping between
         # source and fan planes as fixed-point safety margins are crossed.
@@ -110,13 +110,14 @@ def source_planes(face, template, scale):
         else:raise ValueError('source attribute plane out of range')
         w[2+i]=(w[2+i]&~0x3ffff)|base
         w[11+2*i]=dx&0xffffffff;w[12+2*i]=dy&0xffffffff
-    gx,gy,c=light;origin=round(c*65536);dx=round(gx*65536);dy=round(gy*65536)
-    if not (-(1<<31)<=origin<(1<<31) and -(1<<20)<=dx<(1<<20) and -(1<<20)<=dy<(1<<20)):
-        raise ValueError('source light plane out of range')
-    packed=(origin&0xffffffff)|((dx&0x1fffff)<<32)|((dy&0x1fffff)<<53)
-    for i in range(3):w[2+i]=(w[2+i]&0x3ffff)|(((packed>>(14*i))&16383)<<18)
-    w[17]=(w[17]&15)|(((packed>>42)&0xfffffff)<<4)
-    w[1]=(w[1]&~((3<<14)|(3<<29)))|(((packed>>70)&3)<<14)|(((packed>>72)&3)<<29)
+    if mode in (1,2):
+        gx,gy,c=light;origin=round(c*65536);dx=round(gx*65536);dy=round(gy*65536)
+        if not (-(1<<31)<=origin<(1<<31) and -(1<<20)<=dx<(1<<20) and -(1<<20)<=dy<(1<<20)):
+            raise ValueError('source light plane out of range')
+        packed=(origin&0xffffffff)|((dx&0x1fffff)<<32)|((dy&0x1fffff)<<53)
+        for i in range(3):w[2+i]=(w[2+i]&0x3ffff)|(((packed>>(14*i))&16383)<<18)
+        w[17]=(w[17]&15)|(((packed>>42)&0xfffffff)<<4)
+        w[1]=(w[1]&~((3<<14)|(3<<29)))|(((packed>>70)&3)<<14)|(((packed>>72)&3)<<29)
     validate_planes(w,polygon,0,HEIGHT-1)
     return struct.pack('<24I',*w)
 
@@ -133,7 +134,7 @@ def validate_planes(words,poly,y0,y1):
     # margin when checking affine extrema at the viewport-bounded polygon.
     if not poly:raise ValueError('empty quantized region')
     ox=words[1]&0x3fff;oy=(words[1]>>16)&0x1fff
-    for i in range(3):
+    for i in range(1 if (words[17]&2) else 3):
         base=words[2+i]&0x3ffff;gx=signed(words[11+2*i],32);gy=signed(words[12+2*i],32)
         margin=abs(gx)+abs(gy)+32
         vals=[(base<<12)+(gx*(16*x-ox)+gy*(16*y-oy))/16 for x,y in poly]
@@ -151,7 +152,7 @@ def validate_planes(words,poly,y0,y1):
 def encode_geometry(face,template,coverage=()):
     """Return a bounded descriptor, or raise ValueError to use clipped fan.
 
-    This implementation is for 640-wide wrapped textured tunnel triangles.
+    This implementation is for 640-wide wrapped or solid tunnel triangles.
     The template supplies the material and interpolation planes. If coverage
     records are provided, conservatively include their quantized vertices so
     adjacent clipped triangles cannot leave cracks at differently rounded
@@ -175,7 +176,8 @@ def encode_geometry(face,template,coverage=()):
         y1=min(HEIGHT-1,max(y1,(max(p[1] for p in points)-8)//16))
     if y0>y1:raise ValueError('no visible scanline')
     words=list(struct.unpack('<24I',template));wrapped=bool(words[1]>>31 and not words[17]&2)
-    if not wrapped:raise ValueError('only wrapped textured material is supported')
+    solid=bool(words[17]&2) and not (words[1]>>31)
+    if not (wrapped or solid):raise ValueError('only wrapped or solid material is supported')
     words[0]=(words[0]&0xe0000000)|(y0*16)|((y1*16+15)<<16)
     edges=[]
     for j,(aa,bb,cc) in enumerate(lines):
@@ -196,6 +198,9 @@ def encode_geometry(face,template,coverage=()):
         if abs(C)>134217728:raise ValueError('edge constant limit')
         words[5+2*j]=(words[5+2*j]&0x8000c000)|(A&0x3fff)|((B&0x7fff)<<16)
         words[6+2*j]=(words[6+2*j]&0xe0000000)|(C&0x1fffffff)
+        if solid:
+            words[5+2*j]=(A&0xffff)|((B&0xffff)<<16)
+            words[6+2*j]=C&0xffffffff
         words[18+2*j]=(slope&0x07ffffff)|((first&31)<<27)
         words[19+2*j]=(origin&0x0fffffff)|((first>>5)<<28)
         edges.append((A,B,C/16))

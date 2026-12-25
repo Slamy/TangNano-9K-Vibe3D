@@ -231,7 +231,7 @@ def _wrap_region(code):
     return (code&127,(code>>7)&255,1<<(7-((code>>15)&7)),1<<(7-((code>>18)&7)))
 
 
-def guard_band_order(points):
+def guard_band_order(points, *, edge_padding=0):
     """Rotate a triangle into a safely encodable guard-band order, or return None.
 
     This is deliberately conservative: one vertex must be on screen, edge
@@ -252,7 +252,7 @@ def guard_band_order(points):
         xa,ya=xy[a];xb,yb=xy[b]
         A=ya-yb;B=xb-xa
         inclusive=yb<ya or (yb==ya and xb>xa)
-        C=xa*yb-xb*ya-(not inclusive)
+        C=xa*yb-xb*ya-(not inclusive)+edge_padding*(abs(A)+abs(B))
         if abs(C)>134217728: return None
         first=max(0,(min(ya,yb)+7)//16);last=min(479,(max(ya,yb)-8)//16)
         if A and first<=last:
@@ -389,7 +389,7 @@ def pack_triangles(triangles: list[Triangle], *, return_scale=False):
     raise ValueError('scene gradients cannot be represented at supported fixed-point precision')
 
 
-def prepare_record(record: bytes) -> bytes:
+def prepare_record(record: bytes, *, guard_padding=0) -> bytes:
     """Convert a quantized triangle to 24 little-endian rasterizer words.
 
     All divisions happen here. Edge estimates use mode-specific fixed-point floor coefficients;
@@ -425,7 +425,7 @@ def prepare_record(record: bytes) -> bytes:
     inside=all(0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 for x,y,q,u,v in p)
     if not inside:
         geometric=tuple(Vertex(x/16,y/16,1.) for x,y,q,u,v in p)
-        if guard_band_order(geometric)!=geometric or record[1]&2:
+        if guard_band_order(geometric,edge_padding=guard_padding)!=geometric or record[1]&2:
             raise ValueError('invalid guard-band geometry')
     for x,y,q,u,v in p:
         if not (4<=q<=262143 and 0<=u<=(262143 if wrapped or vertex_color else q) and 0<=v<=(262143 if wrapped or vertex_color else q)):
@@ -453,6 +453,7 @@ def prepare_record(record: bytes) -> bytes:
         A=y[a]-y[b]; B=x[b]-x[a]
         inclusive=y[b]<y[a] or (y[b]==y[a] and x[b]>x[a])
         C=x[a]*y[b]-x[b]*y[a]-(not inclusive)
+        if not inside: C+=guard_padding*(abs(A)+abs(B))
         words[5+2*edge]=(A&65535)|((B&65535)<<16)
         words[6+2*edge]=C
         first=max(0,(min(y[a],y[b])+7)//16)

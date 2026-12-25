@@ -7,7 +7,7 @@ from atlas import decode
 from frame_codec import transfer_payload
 from homogeneous_reference import render_tunnel
 import serial_fixtures as reference
-from tunnel_demo import Tunnel,prepare_frame
+from tunnel_demo import GUARD_PADDING,Tunnel,prepare_frame
 from vibe3d import (Vertex,Triangle,pack_triangles,atlas_packets,encode_packet,
                     FRAME_STREAM,GET_FEATURES,GET_STATUS,WRITE_TEXTURE,FEATURE_HOMOGENEOUS,cobs_encode,cobs_decode,
                     BEGIN_SCENE,DRAW_PREPARED,WRITE_BINS,PRESENT,prepare_scene)
@@ -23,17 +23,22 @@ def main():
     model=Tunnel(segments=4);atlas_bytes,palette=model.atlas();atlas=decode(atlas_bytes,palette);reference.ATLAS=atlas
     command(GET_FEATURES)
     for packet in atlas_packets(atlas_bytes,palette):command(WRITE_TEXTURE,packet)
-    configurations=((0.,False,True),(0.,True,True),(0.,False,True),(3.,True,False),(3.,True,True))
+    configurations=((0.,False,True,False,True),(0.,True,True,False,True),(0.,False,True,False,True),
+                    (3.,True,False,False,True),(3.,True,True,False,True),
+                    (0.,False,True,True,True),(0.,True,True,True,True),(3.,True,False,True,True),
+                    (0.,False,True,False,False),(0.,True,True,False,False),
+                    (3.,True,False,True,False))
     old_capture=None
-    for i,(seconds,enabled,fog) in enumerate(configurations):
+    for i,(seconds,enabled,fog,solid,gouraud) in enumerate(configurations):
         model.homogeneous=enabled;model.fog=Tunnel(segments=4).fog if fog else None
+        model.solid=solid;model.gouraud=gouraud;model.background=0xf81f if i in (8,9) else 0
         frame=prepare_frame(model,seconds,base,generation);scene=frame.scene
         triangles=model.triangles(seconds);empty=Vertex(0,0,.001)
         triangles.extend(Triangle((empty,empty,empty),texture=None,color=0,cache_key=('tunnel-empty',j)) for j in range(max(0,65-len(triangles))))
         raw=pack_triangles(triangles)
         pixels=render_tunnel(scene,triangles,raw,atlas)
         if not enabled:
-            expected=reference.raster(raw,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
+            expected=reference.raster(raw,background=scene.background,fog_table=scene.fog_table,fog_shift=scene.fog_shift,guard_padding=GUARD_PADDING)
             if not np.array_equal(pixels,expected):raise RuntimeError('normal prepared reference differs')
         capture=str(out/f'live{i}.rgb565');pixels.tofile(capture)
         payload=transfer_payload(frame.transfer)
@@ -46,7 +51,7 @@ def main():
             command(GET_STATUS,capture=old_capture)
         generation+=1;packet=command(FRAME_STREAM,payload,capture);base=scene;old_capture=capture
         if i==1:command(FRAME_STREAM,capture=capture,packet=packet)
-        print(f'scene {i}: homogeneous={bool(scene.features&FEATURE_HOMOGENEOUS)}, fog={fog}, '
+        print(f'scene {i}: homogeneous={bool(scene.features&FEATURE_HOMOGENEOUS)}, fog={fog}, solid={solid}, gouraud={gouraud}, '
               f'visible={frame.visible_primitives}, slots={len(scene.records)}',flush=True)
     # A legacy BEGIN/PRESENT after a homogeneous scene must clear the scene mode.
     legacy=Triangle((Vertex(40,40,.2),Vertex(500,100,.2),Vertex(120,400,.2)),texture=None,color=0xffff)

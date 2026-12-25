@@ -38,10 +38,25 @@ python3 tools/tunnel_demo.py --preview build/tunnel/flythrough.gif
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --speed 4 --duration 20 --profile
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --segments 4 --profile
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --no-fog
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --solid
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --no-gouraud
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --background pink
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --no-guard-band
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --homogeneous
 python3 tools/tunnel_demo.py --benchmark
 ```
+
+`--solid` replaces the rock texture with grey solid-colour triangles. Both
+the textured and solid materials use Gouraud lighting and distance fog; combine
+it with `--no-fog` or `--homogeneous` as desired.
+
+`--no-gouraud` uses a single light level per source triangle instead of
+interpolating vertex lighting. It works with either material and with fog or
+homogeneous edges.
+
+`--background` sets the colour behind the tunnel, using a colour name or a
+quoted RGB value such as `--background '#ff80c0'`. The colour is converted to
+RGB565. Fog still fades distant surfaces to black independently of the background.
 
 With `--homogeneous`, when streamed firmware advertises homogeneous edges, the tunnel tries to keep
 eligible near-plane-crossing faces in one descriptor. The host checks clipping,
@@ -56,7 +71,9 @@ triangles. Previews and offline benchmarks use the selected path.
 The host keeps eligible viewport-crossing triangles intact, using the existing
 renderer to limit spans to the screen. It falls back to clipping when the
 fixed-point descriptor cannot safely represent a triangle. Near-plane clipping
-is still performed. Use `--no-guard-band` to compare the original clipping
+is still performed. Guard-band edges are expanded conservatively by up to
+2/16 of a pixel per axis to cover rounding gaps against clipped neighbours.
+Use `--no-guard-band` to compare the original clipping
 path; this also works with previews and benchmarks.
 
 `--no-fog` disables distance fog for the live demo, previews and benchmarks;

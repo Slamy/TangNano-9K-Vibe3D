@@ -22,7 +22,7 @@ DITHER_RANK=BAYER[np.arange(480)[:,None]&3,np.arange(RENDER_WIDTH)[None,:]&3]
 FOG_RANK=BAYER[np.arange(RENDER_WIDTH)[None,:]&3,np.arange(480)[:,None]&3]
 
 
-def raster(records,background=0,dither=True,fog_table=None,fog_shift=12):
+def raster(records,background=0,dither=True,fog_table=None,fog_shift=12,guard_padding=0):
     image=np.full((480,RENDER_WIDTH),background,np.uint16)
     depth=np.zeros((480,RENDER_WIDTH),np.int64)
     for record in records:
@@ -40,10 +40,13 @@ def raster(records,background=0,dither=True,fog_table=None,fog_shift=12):
         if solid and not vertex_color: u=np.zeros_like(u); v=np.zeros_like(v)
         area=int((x[1]-x[0])*(y[2]-y[0])-(x[2]-x[0])*(y[1]-y[0]))
         if area<16: continue
+        padded=guard_padding if any(not (0<=xx<=RENDER_WIDTH*16 and 0<=yy<=7680) for xx,yy in zip(x,y)) else 0
         mask=np.ones((480,RENDER_WIDTH),bool)
         for a,b in ((0,1),(1,2),(2,0)):
             inclusive=y[b]<y[a] or (y[b]==y[a] and x[b]>x[a])
-            mask &= (y[a]-y[b])*SX+(x[b]-x[a])*SY+x[a]*y[b]-x[b]*y[a] >= (0 if inclusive else 1)
+            A=y[a]-y[b];B=x[b]-x[a]
+            mask &= A*SX+B*SY+x[a]*y[b]-x[b]*y[a]+padded*(abs(A)+abs(B)) >= (0 if inclusive else 1)
+        if padded:mask &= (SY>=max(0,min(y))) & (SY<=min(7680,max(y)-1))
         if record[1]&2:
             mask=(SX>=x[0]) & (SX<x[1]) & (SY>=y[0]) & (SY<y[2])
         attributes=[]
