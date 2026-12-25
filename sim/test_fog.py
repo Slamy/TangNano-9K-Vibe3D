@@ -4,9 +4,10 @@ from pathlib import Path
 import math
 import sys
 import unittest
+from unittest.mock import Mock
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from vibe3d import Client,Fog,Vertex,Triangle,prepare_scene,pack_triangles,FEATURE_GOURAUD,FEATURE_PIXEL_FOG,FEATURE_FOG_DITHER
+from vibe3d import Client,DeviceError,Fog,Vertex,Triangle,prepare_scene,pack_triangles,FEATURE_GOURAUD,FEATURE_PIXEL_FOG,FEATURE_FOG_DITHER
 from slug_demo import Slug,prepare_frame
 from slug_fixtures import budget_bound
 import serial_fixtures as reference
@@ -96,6 +97,40 @@ class FogTests(unittest.TestCase):
         self.assertEqual(int(normal[30,30]),0xffff)
         self.assertNotEqual(int(fogged[30,30]),int(fogged[30,400]))
         self.assertEqual(reference.raster(records,fog_table=bytes([128]*64)).tobytes(),normal.tobytes())
+
+    def test_colored_fog_blends_lit_surface_toward_background(self):
+        vertices=(Vertex(16,16,.25),Vertex(64,16,.25),Vertex(16,64,.25))
+        tri=Triangle(vertices,texture=None,color=0x07e0,light=.5,rectangle=True)
+        records=pack_triangles([tri]);background=0xf81f
+        for visibility in (0,32,64,96,128):
+            pixels=reference.raster(records,background=background,dither=False,
+                                    fog_table=bytes([visibility]*64),fog_shift=8)
+            self.assertEqual(int(pixels[20,20]),
+                             (((31*(128-visibility))//128)<<11)|
+                             (((63*(visibility//2))//128)<<5)|
+                             ((31*(128-visibility))//128))
+        self.assertEqual(int(reference.raster(records,background=background,
+                                             fog_table=bytes(64))[20,20]),background)
+
+    def test_colored_fog_stream_flag_and_legacy_black_fog(self):
+        from dataclasses import replace
+        triangle=Triangle((Vertex(0,0,.2),Vertex(100,0,.2),Vertex(0,100,.2)),texture=None)
+        scene=prepare_scene([triangle],background=0xf81f,fog=Fog(2,10))
+        self.assertTrue(scene.colored_fog)
+        wire=transfer_payload(prepare_transfer(scene,None,0))
+        self.assertEqual(wire[0]&11,11)
+        self.assertEqual(decode_transfer(wire,None,0)[2],scene.background)
+        legacy=replace(scene,colored_fog=False)
+        self.assertEqual(transfer_payload(prepare_transfer(legacy,None,0))[0]&8,0)
+        client=Client.__new__(Client)
+        client._stream_scene=None;client._stream_generation=0;client.capabilities={'baud':3_000_000}
+        client.command=Mock(side_effect=DeviceError(2,b'\x02'))
+        with self.assertRaisesRegex(RuntimeError,'may need an updated bitstream'):
+            client._present_stream(scene)
+        invalid=bytearray(wire);invalid[0]&=~2
+        with self.assertRaisesRegex(ValueError,'invalid frame header'):decode_transfer(invalid,None,0)
+        invalid[0]|=16
+        with self.assertRaisesRegex(ValueError,'invalid frame header'):decode_transfer(invalid,None,0)
 
     def test_range_and_visibility(self):
         fog=Fog(2,10)

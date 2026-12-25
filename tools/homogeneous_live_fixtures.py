@@ -44,7 +44,7 @@ def main():
         payload=transfer_payload(frame.transfer)
         if bool(payload[0]&4)!=bool(scene.features&FEATURE_HOMOGENEOUS):raise RuntimeError('homogeneous flag mismatch')
         if i==1:
-            bad=bytearray(payload);bad[0]|=8
+            bad=bytearray(payload);bad[0]|=16
             command(FRAME_STREAM,bytes(bad),status=2)
             raw=bytearray(cobs_decode(encode_packet(FRAME_STREAM,len(lines),payload)[:-1]));raw[-1]^=1
             command(FRAME_STREAM,status=8,packet=cobs_encode(raw)+b'\0')

@@ -10,7 +10,7 @@ def signed(value,bits):
     return value-(1<<bits) if value & (1<<(bits-1)) else value
 
 
-def textured_reference(descriptor,mask,fog_table,fog_shift,atlas,return_depth=False):
+def textured_reference(descriptor,mask,fog_table,fog_shift,atlas,return_depth=False,background=0):
     """Independent vector reference from prepared planes, not renderer state."""
     w=struct.unpack('<24I',descriptor)
     start=np.argmax(mask,axis=1).astype(np.int64)
@@ -38,14 +38,16 @@ def textured_reference(descriptor,mask,fog_table,fog_shift,atlas,return_depth=Fa
         gain=illumination>>9
     else:
         gain=((w[17]>>24)&255)-1 if (w[17]>>24)&255 else 128
+    fog=128
     if fog_table is not None:
         scaled=(np.clip(q,0,262143)<<4)>>fog_shift
         fi=np.minimum(63,(scaled>>4)+(((scaled&15)+reference.FOG_RANK)>>4))
-        gain=(gain*np.frombuffer(fog_table,dtype=np.uint8)[fi].astype(np.int64))>>7
+        fog=np.frombuffer(fog_table,dtype=np.uint8)[fi].astype(np.int64)
+        gain=(gain*fog)>>7
     dr=(15-reference.DITHER_RANK)*64+32;dg=(15-reference.DITHER_RANK)*32+16
-    r=np.clip((((colors>>11)<<3)*gain+dr)>>10,0,31)
-    g=np.clip(((((colors>>5)&63)<<2)*gain+dg)>>9,0,63)
-    b=np.clip((((colors&31)<<3)*gain+dr)>>10,0,31)
+    r=np.clip((((colors>>11)<<3)*gain+(((background>>11)&31)<<3)*(128-fog)+dr)>>10,0,31)
+    g=np.clip(((((colors>>5)&63)<<2)*gain+(((background>>5)&63)<<2)*(128-fog)+dg)>>9,0,63)
+    b=np.clip((((colors&31)<<3)*gain+((background&31)<<3)*(128-fog)+dr)>>10,0,31)
     pixels=np.where(mask & (q>0),(r<<11)|(g<<5)|b,0).astype('<u2')
     return (pixels,q) if return_depth else pixels
 
@@ -95,7 +97,8 @@ def render_tunnel(scene,triangles,raw,atlas):
         if key[0] in ('tunnel-empty','homogeneous-empty'):continue
         mask=homogeneous_mask(descriptor) if key[0]=='homogeneous' else triangle_mask(raws[key],descriptor)
         if not np.any(mask):continue
-        color,q=textured_reference(descriptor,mask,scene.fog_table,scene.fog_shift,atlas,return_depth=True)
+        color,q=textured_reference(descriptor,mask,scene.fog_table,scene.fog_shift,atlas,return_depth=True,
+                                   background=scene.background if scene.colored_fog else 0)
         update=mask & (q>depth)
         image[update]=color[update];depth[update]=q[update]
     return image

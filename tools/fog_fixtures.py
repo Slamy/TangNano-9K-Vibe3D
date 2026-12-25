@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent per-pixel fog references and atomic scene-switch checks."""
 from pathlib import Path
+from dataclasses import replace
 from atlas import decode,uv
 from slug_demo import Slug
 from vibe3d import *
@@ -58,6 +59,33 @@ def main():
         capture=str(out/f'{name}.rgb565')
         reference.raster(pack_triangles(triangles),fog_table=scene.fog_table,fog_shift=scene.fog_shift).astype('<u2').tofile(capture)
         command(FRAME_STREAM,body,capture);base=scene
+    # Exercise exact colored blends at several visibilities, switching the
+    # scene background atomically while retaining all material types.
+    for i,(background,visibility) in enumerate(((0xf81f,0),(0xf800,32),(0x07e0,64),
+                                                 (0x001f,96),(0xffff,128))):
+        scene=replace(prepare_scene(triangles,background=background,fog=Fog(2,10)),
+                      fog_table=bytes([visibility]*64))
+        body=transfer_payload(prepare_transfer(scene,base,generation));generation+=1
+        capture=str(out/f'colored{i}.rgb565')
+        reference.raster(pack_triangles(triangles),background=background,
+                         fog_table=scene.fog_table,fog_shift=scene.fog_shift).astype('<u2').tofile(capture)
+        command(FRAME_STREAM,body,capture);base=scene
+        if i==0:
+            invalid=bytearray(transfer_payload(prepare_transfer(scene,base,generation)))
+            invalid[0]&=~2  # Colored fog without a fog table is invalid.
+            command(FRAME_STREAM,bytes(invalid),status=2)
+            invalid[0]|=16  # Higher flag bits remain reserved.
+            command(FRAME_STREAM,bytes(invalid),status=2)
+            command(GET_STATUS,capture=capture)
+    # A legacy stream with fog and a colored clear color still fades to black.
+    scene=replace(prepare_scene(triangles,background=0xf81f,fog=Fog(2,10)),
+                  fog_table=bytes([0]*64),colored_fog=False)
+    body=transfer_payload(prepare_transfer(scene,base,generation));generation+=1
+    capture=str(out/'legacy-black.rgb565')
+    reference.raster(pack_triangles(triangles),background=scene.background,
+                     fog_table=scene.fog_table,fog_shift=scene.fog_shift,
+                     fog_color_enabled=False).astype('<u2').tofile(capture)
+    command(FRAME_STREAM,body,capture);base=scene
     command(GET_STATUS)
     (out/'scene.commands').write_text('\n'.join(lines)+'\n')
     print(f'{len(lines)} commands; four slug fog views and mixed fogged materials')

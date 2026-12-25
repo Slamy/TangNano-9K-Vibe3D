@@ -125,9 +125,10 @@ class Triangle:
 
 @dataclass(frozen=True)
 class Fog:
-    """Black per-pixel fog, linear in inverse camera depth between near and far.
+    """Per-pixel fog, linear in inverse camera depth between near and far.
 
-    The hardware multiplies visibility by the existing lighting.
+    FPGA scenes blend lit surfaces toward the scene background. The legacy
+    ``apply`` helper below still approximates black fog using vertex lighting.
     """
     near: float = 24.
     far: float = 64.
@@ -151,7 +152,7 @@ class Fog:
         return min(1.,max(0.,(inverse_z-self._inverse_far)*self._scale))
 
     def apply(self,triangles):
-        """Legacy host vertex-fog helper; scene rendering uses the FPGA table."""
+        """Legacy black vertex-fog helper; scene rendering uses the FPGA table."""
         result=[]
         for triangle in triangles:
             vertex_color=any(v.color is not None for v in triangle.vertices)
@@ -578,6 +579,7 @@ class PreparedScene:
     cache_keys: tuple = ()
     fog_table: bytes | None = None
     fog_shift: int = 12
+    colored_fog: bool = False
 
 
 def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | None = None, *, _record_builder=None) -> PreparedScene:
@@ -611,7 +613,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
     if any(v.color is not None for t in triangles for v in t.vertices): features|=FEATURE_VERTEX_COLOR
     if any(t.wrap is not None for t in triangles): features|=FEATURE_WRAP
     bins=tuple(bin_packets(records))
-    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(keys),fog_table,fog_shift)
+    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(keys),fog_table,fog_shift,bool(fog and background))
 
 
 def initialize_serial_framing(port):
@@ -752,6 +754,8 @@ class Client:
                     finally:
                         for k,v in getattr(self,'_command_profile',{}).items(): profile[k]+=v
                 except DeviceError as error:
+                    if error.status==2 and scene.colored_fog:
+                        raise RuntimeError('FPGA rejected colored fog; it may need an updated bitstream') from error
                     if error.status!=7 or recovery: raise
                     generation=struct.unpack_from('<H',error.payload,1)[0] if len(error.payload)>=3 else self.status()['generation']
                     self._stream_scene=None; self._stream_generation=generation

@@ -10,12 +10,13 @@ module fragments #(parameter DITHER=1) (
     input wire [2:0] face,
     input wire solid,
     input wire [15:0] base_color,
+    input wire [15:0] background,
     input wire [7:0] light_gain,
     input wire gouraud,vertex_color,
     input wire [7:0] pixel_light,pixel_blue,
     input wire wrap_uv,
     input wire [20:0] wrap_region,
-    input wire fog_enabled,fog_write,fog_bank,
+    input wire fog_enabled,fog_color_enabled,fog_write,fog_bank,
     input wire [3:0] fog_shift,
     input wire [5:0] fog_address,
     input wire [7:0] fog_data,
@@ -95,7 +96,7 @@ module fragments #(parameter DITHER=1) (
     reg [3:0] dither11;
     // LUT RAM delays the pipelined fogged lighting and frees one BSRAM
     // without changing colour precision or throughput.
-    (* ram_style="distributed" *) reg [31:0] light_delay[0:15] /* synthesis syn_ramstyle="distributed_ram" */;
+    (* ram_style="distributed" *) reg [39:0] light_delay[0:15] /* synthesis syn_ramstyle="distributed_ram" */;
     // Two 64-entry scene-owned visibility tables in distributed RAM.
     (* ram_style="distributed" *) reg [7:0] fog_lut[0:127] /* synthesis syn_ramstyle="distributed_ram" */;
     // Four fractional depth bits and an independent 4x4 Bayer pattern
@@ -109,7 +110,7 @@ module fragments #(parameter DITHER=1) (
     wire [6:0] fog_rounded={1'b0,fog_scaled[9:4]}+fog_fraction[4];
     wire [5:0] fog_index=(|fog_scaled[21:10] || fog_rounded[6]) ? 6'd63 : fog_rounded[5:0];
     reg [5:0] fog_index_reg;
-    reg [7:0] fog_lookup,fog_gain_pre,fog_gain0,fog_gain;
+    reg [7:0] fog_lookup,fog_gain_pre,fog_gain0,fog_gain,fog_inverse;
     reg [23:0] fog_color_pre,fog_color0,fog_in_color,fog_color;
     reg [15:0] fog_product;
     always @(posedge clk) begin
@@ -126,25 +127,27 @@ module fragments #(parameter DITHER=1) (
         fog_color0<=fog_color_pre;
         fog_in_color<=fog_color0;
         fog_product<=fog_gain*fog_lookup;
+        fog_inverse<=fog_color_enabled ? 8'd128-fog_lookup : 8'd0;
         fog_color<=fog_in_color;
     end
     reg [3:0] light_pointer;
-    reg [31:0] delayed;
+    reg [39:0] delayed;
     wire [7:0] gain10=delayed[7:0];
+    wire [7:0] fog_inverse10=delayed[15:8];
     // Keep eight bits/channel through the delay and shading stages: 3/2/3
     // fractional bits beyond RGB565, retained in the 16x32 delay RAM.
     wire [7:0] vertex_r=uq[31] ? 8'd0 : (uq[30] || uq[29:22]>=248 ? 8'd248 : uq[29:22]);
     wire [7:0] vertex_g=vq[31] ? 8'd0 : (vq[30] || vq[29:22]>=252 ? 8'd252 : vq[29:22]);
-    wire [23:0] shaded_color=vertex_color ? delayed[31:8] :
+    wire [23:0] shaded_color=vertex_color ? delayed[39:16] :
         {color10[15:11],3'b0,color10[10:5],2'b0,color10[4:0],3'b0};
     // Keying uses undithered RGB565, preserving both old colour and depth
     // semantics even when a tiny positive fraction rounds up after dithering.
-    wire keyed_zero=vertex_color ? {delayed[31:27],delayed[23:18],delayed[15:11]}==0 : color10==0;
+    wire keyed_zero=vertex_color ? {delayed[39:35],delayed[31:26],delayed[23:19]}==0 : color10==0;
     wire [3:0] light_read=light_pointer-4'd6;
     always @(posedge clk) begin
         if(reset) light_pointer<=0;
         else light_pointer<=light_pointer+1'b1;
-        light_delay[light_pointer]<={fog_color,fog_product[14:7]};
+        light_delay[light_pointer]<={fog_color,fog_inverse,fog_product[14:7]};
         delayed<=light_delay[light_read];
     end
     integer j;
@@ -182,9 +185,9 @@ module fragments #(parameter DITHER=1) (
             3: index9<=atlas3[address8[11:0]];
             default: index9<=atlas4[address8[11:0]];
         endcase
-        red11<=shaded_color[23:16]*gain10;
-        green11<=shaded_color[15:8]*gain10;
-        blue11<=shaded_color[7:0]*gain10;
+        red11<=shaded_color[23:16]*gain10+{background[15:11],3'b0}*fog_inverse10;
+        green11<=shaded_color[15:8]*gain10+{background[10:5],2'b0}*fog_inverse10;
+        blue11<=shaded_color[7:0]*gain10+{background[4:0],3'b0}*fog_inverse10;
         dither11<=~{xx[10][0]^y_low[0],y_low[0],xx[10][1]^y_low[1],y_low[1]};
         // A discarded texel must suppress BOTH color and depth writes.
         opaque11<=!ff[10][2] || !keyed_zero;

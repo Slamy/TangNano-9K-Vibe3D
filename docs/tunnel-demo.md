@@ -7,8 +7,8 @@ python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --profile
 The camera flies forward through an irregular eight-sided tunnel, following
 gentle bends with a little banking and drift. Rock vertices and UV coordinates
 stay fixed in world space; sections pass behind the camera and new sections
-appear beyond the black fog. A camera-mounted headlamp supplies ambient and
-diffuse Gouraud lighting. The FPGA applies fog per pixel using interpolated inverse depth, beginning at camera depth 8 and reaching black at depth 12, and retains ordered dithering. The demo requires the fog-capable bitstream and streaming transport.
+appear beyond the fog. A camera-mounted headlamp supplies ambient and
+diffuse Gouraud lighting. The FPGA applies fog per pixel using interpolated inverse depth, beginning at camera depth 8 and reaching the background colour at depth 12, and retains ordered dithering. Colored fog requires the updated bitstream and streaming transport.
 
 A deterministic procedural rock texture uses a repeating 128×128 region of
 the existing 128×160 indexed atlas. Periodic texture warping, irregular stone
@@ -58,7 +58,7 @@ homogeneous edges.
 
 `--background` sets the colour behind the tunnel, using a colour name or a
 quoted RGB value such as `--background '#ff80c0'`. The colour is converted to
-RGB565. Fog still fades distant surfaces to black independently of the background.
+RGB565. Fog fades distant surfaces toward this colour; black remains the default.
 
 With `--homogeneous`, when streamed firmware advertises homogeneous edges, the tunnel tries to keep
 eligible near-plane-crossing faces in one descriptor. The host checks clipping,
