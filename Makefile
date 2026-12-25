@@ -225,3 +225,9 @@ guard-band: build/serial_obj/Vserial_harness
 homogeneous: build/serial_obj/Vserial_harness
 	$(PYTHON) tools/homogeneous_live_fixtures.py
 	build/serial_obj/Vserial_harness 7 build/homogeneous-production/live.commands --profile --max-cycles=1980 | tee build/homogeneous-production/live-test.log
+
+.PHONY: triangles
+triangles: build/serial_obj/Vserial_harness
+	$(PYTHON) sim/test_triangles_demo.py
+	$(PYTHON) tools/triangles_fixtures.py
+	build/serial_obj/Vserial_harness 7 build/triangles/scene.commands --profile --max-cycles=1980 | tee build/triangles/rtl-test.log

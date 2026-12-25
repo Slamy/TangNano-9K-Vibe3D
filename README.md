@@ -74,6 +74,19 @@ python3 tools/probe_startup.py --port /dev/ttyUSB1 --initialize-format
 
 `--initialize-format` applies the normal client's framing initialization before the first HELLO. Omit it to test the original first-open behavior and isolate settling, baud configuration, data-format configuration, TX purge and reopening. The probe uploads no scenes or textures, logs raw replies, and saves `build/startup-probe.json`.
 
+## Rotating triangles
+
+The rotating-triangle demo displays 80 individually rotating, untextured triangles with RGB vertex-color gradients. It requires the 80-slot streaming firmware with vertex-color support; it does not upload an atlas.
+
+```sh
+python3 tools/triangles_demo.py --port /dev/ttyUSB1 --profile
+python3 tools/triangles_demo.py --preview build/triangles/preview.png --seconds 2
+python3 tools/triangles_demo.py --benchmark
+make triangles
+```
+
+`--duration` stops a live run after the given seconds; `--fps` sets the requested update rate. The offline benchmark reports actual encoded frame sizes and minimum 3 Mbaud wire time, without USB, validation or VBlank delays. The live profile reports the measured update rate and whether a scanline has been clipped since FPGA reset.
+
 
 ## PS1Slug showcase
 
