@@ -230,7 +230,7 @@ class TunnelTests(unittest.TestCase):
         import numpy as np
         from homogeneous_reference import homogeneous_mask,triangle_mask
         reproduced=False
-        for segments,seconds in ((3,1.5),(3,2.5),(4,5.)):
+        for segments,seconds in ((3,1.5),(3,2.45),(3,2.5),(4,5.)):
             clipped=Tunnel(segments=segments,solid=True,fog=False,guard_band=False)
             expected=np.zeros((480,640),bool)
             for record in pack_triangles(clipped.triangles(seconds)):
@@ -248,6 +248,18 @@ class TunnelTests(unittest.TestCase):
                 reproduced |= bool(np.any(expected & ~old))
                 self.assertFalse(np.any(expected & ~actual),f'coverage gap at {segments=}, {seconds=}, {enabled=}')
         self.assertTrue(reproduced,'test poses should reproduce the original gaps')
+
+    def test_guard_band_falls_back_when_padding_moves_vertex_across_scanline(self):
+        points=(Vertex(206.0475007206929,232.42865810606702,.11256),
+                Vertex(-421.58003497034053,240.22319766167206,.64229),
+                Vertex(-171.82137143467168,-227.55882691647764,.728))
+        self.assertIsNotNone(guard_band_order(points))
+        self.assertIsNone(guard_band_order(points,edge_padding=2))
+        for enabled in (False,True):
+            model=Tunnel(solid=True,fog=False,gouraud=False,homogeneous=enabled)
+            pieces=[t for t in model.triangles(2.45) if t.cache_key[1:4]==(1,3,0)]
+            self.assertTrue(pieces)
+            self.assertTrue(all(not t.guard_band for t in pieces))
 
     def test_spawned_worker_matches_local(self):
         model = Tunnel(); base = prepare_frame(model, 1.8).scene

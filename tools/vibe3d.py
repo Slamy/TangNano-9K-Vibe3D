@@ -231,6 +231,47 @@ def _wrap_region(code):
     return (code&127,(code>>7)&255,1<<(7-((code>>15)&7)),1<<(7-((code>>18)&7)))
 
 
+def _guard_padding_matches_crossing(xy,edges):
+    """Check that padded edges do not change the active-edge scanline spans.
+
+    The renderer selects edges using the original vertex Y coordinates. Edge
+    padding moves their intersections, so near a vertex an otherwise inactive
+    edge may still limit the padded polygon. Test pixel-centre lines between
+    each original vertex and its padded intersection, plus one line of margin.
+    """
+    candidates=set()
+    for vertex,(i,j) in enumerate(((2,0),(0,1),(1,2))):
+        a,b,c=edges[i];aa,bb,cc=edges[j]
+        det=a*bb-aa*b
+        if not det:return False
+        numerator=c*aa-cc*a
+        if det<0:det=-det;numerator=-numerator
+        original=xy[vertex][1]*det
+        low=min(original,numerator)//det-16
+        high=-((-max(original,numerator))//det)+16
+        first=max(0,(low-8+15)//16)
+        last=min(479,(high-8)//16)
+        candidates.update(range(first,last+1))
+    ymin=max(0,min(y for x,y in xy));ymax=min(7680,max(y for x,y in xy)-1)
+    for line in candidates:
+        sy=line*16+8
+        if not ymin<=sy<=ymax:continue
+        below=[sy>=y for x,y in xy]
+        active=(below[0]!=below[1],below[1]!=below[2],below[2]!=below[0])
+        left=0;right=RENDER_WIDTH-1
+        for (a,b,c),on in zip(edges,active):
+            if not on:continue
+            offset=a*8+b*sy+c
+            if a>0:left=max(left,-(offset//(a*16)))
+            elif a<0:right=min(right,offset//(-a*16))
+            else:return False
+        if left>right:continue
+        for (a,b,c),on in zip(edges,active):
+            if not on and a*(16*(left if a>=0 else right)+8)+b*sy+c<0:
+                return False
+    return True
+
+
 def guard_band_order(points, *, edge_padding=0):
     """Rotate a triangle into a safely encodable guard-band order, or return None.
 
@@ -248,17 +289,20 @@ def guard_band_order(points, *, edge_padding=0):
     if max(y for x,y in xy)-min(y for x,y in xy)>7680: return None
     anchors=[i for i,(x,y) in enumerate(xy) if 0<=x<=RENDER_WIDTH*16 and 0<=y<=7680]
     if not anchors: return None
+    edges=[]
     for a,b in ((0,1),(1,2),(2,0)):
         xa,ya=xy[a];xb,yb=xy[b]
         A=ya-yb;B=xb-xa
         inclusive=yb<ya or (yb==ya and xb>xa)
         C=xa*yb-xb*ya-(not inclusive)+edge_padding*(abs(A)+abs(B))
+        edges.append((A,B,C))
         if abs(C)>134217728: return None
         first=max(0,(min(ya,yb)+7)//16);last=min(479,(max(ya,yb)-8)//16)
         if A and first<=last:
             slope=(-B*(1<<EDGE_FRAC))//A if first<last else 0
             origin=(-(B*(first*16+8)+C+A*8)*(1<<EDGE_FRAC))//(A*16)
             if not (-(1<<26)<=slope<(1<<26) and -(1<<27)<=origin<(1<<27)): return None
+    if edge_padding and not _guard_padding_matches_crossing(xy,edges):return None
     i=anchors[0]
     return tuple(points[(i+j)%3] for j in range(3))
 

@@ -7,6 +7,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+import vibe3d
 from vibe3d import *
 from serial_demo import cube, clip_polygon
 
@@ -237,6 +238,38 @@ class ProtocolTests(unittest.TestCase):
                     self.assertFalse(any(prepare_bins([descriptor])))
         bad=bytearray(descriptor);struct.pack_into('<HH',bad,0,0,8191)
         with self.assertRaisesRegex(ValueError,'outside viewport'):prepare_bins([bad])
+
+    def test_padded_guard_crossing_check_matches_full_scan(self):
+        rng=random.Random(3107);accepted=0
+        for _ in range(600):
+            xy=[(rng.randrange(-3000,13000),rng.randrange(-2500,10000)) for _ in range(3)]
+            area=(xy[1][0]-xy[0][0])*(xy[2][1]-xy[0][1])-(xy[2][0]-xy[0][0])*(xy[1][1]-xy[0][1])
+            if area==0:continue
+            if area<0:xy[1],xy[2]=xy[2],xy[1]
+            edges=[]
+            for i,j in ((0,1),(1,2),(2,0)):
+                xa,ya=xy[i];xb,yb=xy[j];a=ya-yb;b=xb-xa
+                inclusive=yb<ya or (yb==ya and xb>xa)
+                edges.append((a,b,xa*yb-xb*ya-(not inclusive)+2*(abs(a)+abs(b))))
+            if not vibe3d._guard_padding_matches_crossing(xy,edges):continue
+            accepted+=1
+            first=max(0,(min(y for x,y in xy)+7)//16)
+            last=min(479,(max(y for x,y in xy)-9)//16)
+            for line in range(first,last+1):
+                sy=16*line+8;below=[sy>=y for x,y in xy]
+                active=(below[0]!=below[1],below[1]!=below[2],below[2]!=below[0])
+                left,right=0,RENDER_WIDTH-1
+                for (a,b,c),on in zip(edges,active):
+                    if not on:continue
+                    d=a*8+b*sy+c
+                    if a>0:left=max(left,-(d//(16*a)))
+                    elif a<0:right=min(right,d//(-16*a))
+                if left>right:continue
+                for (a,b,c),on in zip(edges,active):
+                    if not on:
+                        self.assertGreaterEqual(a*(16*(left if a>=0 else right)+8)+b*sy+c,0,
+                                                (xy,line,edges,active))
+        self.assertGreater(accepted,100)
 
     def test_material_descriptors(self):
         vertices=(Vertex(1,2,.2),Vertex(31,2,.2),Vertex(1,22,.2))

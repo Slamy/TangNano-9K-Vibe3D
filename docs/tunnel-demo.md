@@ -75,6 +75,8 @@ renderer to limit spans to the screen. It falls back to clipping when the
 fixed-point descriptor cannot safely represent a triangle. Near-plane clipping
 is still performed. Guard-band edges are expanded conservatively by up to
 2/16 of a pixel per axis to cover rounding gaps against clipped neighbours.
+If the expansion would change which edge limits a scanline, the host clips that
+triangle instead, avoiding stray spans near vertices.
 Use `--no-guard-band` to compare the original clipping
 path; this also works with previews and benchmarks.
 
