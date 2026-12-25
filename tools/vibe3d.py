@@ -627,7 +627,7 @@ def initialize_serial_framing(port):
 
 class Client:
     def __init__(self, port: str | None = None, baud: int = BAUD, timeout: float = 2., retries: int = 3, transport: str = "auto"):
-        if transport not in ("auto","stream","legacy"): raise ValueError("invalid transport")
+        if transport not in ("auto","stream"): raise ValueError("only frame-stream transport is supported")
         self.transport=transport
         self._stream_scene=None; self._stream_generation=None
         import serial
@@ -725,12 +725,9 @@ class Client:
 
     @property
     def transport_name(self):
-        mode=getattr(self,'transport','legacy')
-        if mode=='legacy': return mode
-        supported=bool(self.get_features()&FEATURE_STREAM)
-        if mode=='stream' and not supported:
+        if not self.get_features()&FEATURE_STREAM:
             raise RuntimeError('frame streaming requires the updated FPGA bitstream; rebuild and program it')
-        return 'stream' if supported else 'legacy'
+        return 'stream'
 
     def stream_context(self):
         if getattr(self,'_stream_generation',None) is None:
@@ -812,39 +809,8 @@ class Client:
             raise ValueError("scene exceeds FPGA primitive capacity")
         if scene.features and self.get_features() & scene.features != scene.features:
             raise RuntimeError('scene features require the updated FPGA bitstream; run make gowin and make program')
-        if self.transport_name=='stream': return self._present_stream(scene,transfer)
-        if scene.fog_table is not None or scene.features & FEATURE_HOMOGENEOUS:
-            raise RuntimeError('per-pixel fog and homogeneous edges require frame streaming')
-        self._stream_scene=None; self._stream_generation=None
-        profile=dict(transport='legacy',primitives=len(scene.records),pack_ms=scene.packing_ms)
-        wire_bytes=0
-        def timed_command(name,opcode,payload=b''):
-            nonlocal wire_bytes
-            wire_bytes+=len(encode_packet(opcode,0,payload))+1
-            started=time.perf_counter()
-            try: return self.command(opcode,payload)
-            finally:
-                profile[name]=profile.get(name,0)+(time.perf_counter()-started)*1000
-                for k,v in getattr(self,'_command_profile',{}).items(): profile[k]=profile.get(k,0)+v
-        started=time.perf_counter();cpu_started=time.thread_time()
-        try:
-            timed_command('begin_ms',BEGIN_SCENE,struct.pack('<H',scene.background))
-            for i in range(0,len(scene.records),2):
-                timed_command('draw_ms',DRAW_PREPARED,b''.join(scene.records[i:i+2]))
-            for payload in scene.bins:
-                timed_command('bins_ms',WRITE_BINS,payload)
-            result=timed_command('present_ms',PRESENT)
-        finally:
-            profile['submit_ms']=(time.perf_counter()-started)*1000
-            profile['submit_cpu_ms']=(time.thread_time()-cpu_started)*1000
-            # Request wire time includes actual retransmissions when using
-            # the serial client; CPU-only command adapters use the byte estimate.
-            profile['wire_min_ms']=profile.get('tx_bytes',wire_bytes)*10_000/self.capabilities['baud']
-            self.last_profile=profile
-        generation,cycles,line=struct.unpack_from('<HHH',result,1)
-        return dict(generation=generation,
-                    cycles=None if cycles==NO_COST_PREDICTION else cycles,
-                    busiest_line=None if line==NO_COST_PREDICTION else line)
+        self.transport_name  # Validate the stream feature before transmitting.
+        return self._present_stream(scene,transfer)
 
     def clear(self, background: int = 0):
         return self.present([], background)

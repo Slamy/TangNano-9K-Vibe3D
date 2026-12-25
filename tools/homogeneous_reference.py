@@ -98,7 +98,7 @@ def render_tunnel(scene,triangles,raw,atlas):
         mask=homogeneous_mask(descriptor) if key[0]=='homogeneous' else triangle_mask(raws[key],descriptor)
         if not np.any(mask):continue
         color,q=textured_reference(descriptor,mask,scene.fog_table,scene.fog_shift,atlas,return_depth=True,
-                                   background=scene.background if scene.colored_fog else 0)
+                                   background=scene.background)
         update=mask & (q>depth)
         image[update]=color[update];depth[update]=q[update]
     return image

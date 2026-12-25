@@ -53,14 +53,8 @@ def main():
     bad=bytearray(valid.records[0]);bad[68]=(bad[68]&252)|3
     invalid=dataclasses.replace(valid,records=(bytes(bad),))
     command(FRAME_STREAM,transfer_payload(prepare_transfer(invalid,None,generation)),status=5)
-    # A legacy upload and cross-mode frame patches use the same 96-byte image.
-    scene=prepare_scene([rgb],0x0843)
-    command(BEGIN_SCENE,struct.pack('<H',scene.background))
-    command(DRAW_PREPARED,scene.records[0])
-    for bins in scene.bins: command(WRITE_BINS,bins)
-    generation+=1
-    capture=str(out/'legacy.rgb565');reference.raster(pack_triangles([rgb]),0x0843).astype('<u2').tofile(capture)
-    command(PRESENT,capture=capture)
+    # Recover from the invalid descriptor with an RGB stream.
+    commit([rgb],'recovered')
     command(GET_STATUS)
     (out/'scene.commands').write_text('\n'.join(lines)+'\n')
 

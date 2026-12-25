@@ -445,20 +445,10 @@ class ProtocolTests(unittest.TestCase):
         polygon=clip_polygon([(-1,0),(1,0),(1,1)],lambda p:p[0])
         self.assertTrue(all(x>=0 for x,y in polygon))
         self.assertEqual(len(polygon),4)
-    def test_prepared_scene_submission(self):
-        client=Client.__new__(Client); client._features=31; client.capabilities={'baud':3000000}; calls=[]
-        def command(op,payload=b''):
-            calls.append((op,payload))
-            return b'\0'+struct.pack('<HHH',7,1200,123) if op==PRESENT else b'\0'
-        client.command=command
-        triangles=cube(.2); scene=prepare_scene(triangles,0x1234)
-        result=client.present_prepared(scene)
-        self.assertEqual(result['generation'],7)
-        self.assertEqual(calls[0],(BEGIN_SCENE,b'\x34\x12'))
-        self.assertEqual(b''.join(p for op,p in calls if op==DRAW_PREPARED),b''.join(prepare_records(pack_triangles(triangles))))
-        self.assertEqual(b''.join(p[2:] for op,p in calls if op==WRITE_BINS),prepare_bins(scene.records))
-        self.assertEqual(calls[-1][0],PRESENT)
-        self.assertEqual(client.last_profile['primitives'],len(triangles))
+    def test_prepared_scene_submission_requires_stream(self):
+        client=Client.__new__(Client); client._features=31
+        with self.assertRaisesRegex(RuntimeError, 'frame streaming'):
+            client.present_prepared(prepare_scene(cube(.2), 0x1234))
 
     def test_chunked_serial_reply(self):
         class FakeSerial:

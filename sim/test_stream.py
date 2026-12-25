@@ -106,13 +106,12 @@ class StreamTests(unittest.TestCase):
         c.command=Mock(side_effect=TimeoutError())
         with self.assertRaises(TimeoutError): c.present_prepared(s)
         self.assertIsNone(c._stream_scene);self.assertIsNone(c._stream_generation)
-        c._features=127;self.assertEqual(c.transport_name,'legacy')
-        c.transport='stream'
+        c._features=127
         with self.assertRaises(RuntimeError): _=c.transport_name
 
     def test_commits_without_predicting_new_scene_cost(self):
         scene=prepare_scene([])
-        for transport in ('stream','legacy'):
+        for transport in ('stream',):
             c=self.client();c.transport=transport;c._features=1023
             reply=b'\0'+struct.pack('<HHH',9,65535,65535)
             c.command=Mock(return_value=reply)

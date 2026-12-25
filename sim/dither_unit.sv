@@ -13,7 +13,7 @@ module dither_unit;
     wire write_valid;
     wire [9:0] write_x;
     wire [15:0] write_color;
-    wire fog_enabled=0,fog_color_enabled=0,fog_write=0,fog_bank=0;
+    wire fog_enabled=0,fog_write=0,fog_bank=0;
     wire [3:0] fog_shift=0;
     wire [5:0] fog_address=0; wire [7:0] fog_data=0;
     fragments dut(.*);

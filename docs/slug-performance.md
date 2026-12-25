@@ -118,7 +118,7 @@ Custom windows can be generated with `tools/profile_pipeline.py generate`;
 At 60 FPS or higher, `--pacing auto` uses the streamed ACK as the pacing event:
 the FPGA issues it after a VBlank commit. It avoids adding another host timer,
 including a `sleep(0)` yield, before starting the next transfer. Lower requested
-rates and legacy transport retain host pacing. `--pacing host` selects the
+rates retain host pacing. `--pacing host` selects the
 previous per-iteration timer for comparison.
 
 ```sh

@@ -34,9 +34,7 @@ build/hdmi_obj/Vhdmi_tx: rtl/hdmi_tx.sv rtl/tmds_encoder.sv sim/hdmi.cpp | build
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) --top-module hdmi_tx --Mdir build/hdmi_obj rtl/tmds_encoder.sv rtl/hdmi_tx.sv $(CURDIR)/sim/hdmi.cpp > build/hdmi_compile.log 2>&1
 hdmi: build/hdmi_obj/Vhdmi_tx
 	$< | tee build/hdmi_test.log
-build/serial.commands build/serial-quick.commands build/serial-precision.commands &: tools/serial_fixtures.py tools/vibe3d.py tools/serial_demo.py $(ASSETS) | build
-	$(PYTHON) tools/serial_fixtures.py > build/serial-fixtures.log
-build/serial_obj/Vserial_harness: Makefile $(VIDEO) sim/serial.cpp sim/serial_harness.sv $(ASSETS) | build
+build/serial_obj/Vserial_harness: Makefile rtl/render_config.svh $(VIDEO) sim/serial.cpp sim/serial_harness.sv $(ASSETS) | build
 
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) --top-module serial_harness --Mdir build/serial_obj $(VIDEO) sim/serial_harness.sv $(CURDIR)/sim/serial.cpp > build/serial_compile.log 2>&1
 edge-walker: | build
@@ -69,11 +67,9 @@ host: | build
 	$(PYTHON) sim/test_pipeline_profile.py > build/pipeline_profile_test.log 2>&1
 	$(PYTHON) sim/test_serial_demo.py > build/serial_demo_host_test.log 2>&1
 	$(PYTHON) sim/test_host.py > build/host_test.log 2>&1
-serial: build/serial.commands build/serial-quick.commands build/serial_obj/Vserial_harness
-	build/serial_obj/Vserial_harness | tee build/serial_test.log
-	for phase in {1..14}; do build/serial_obj/Vserial_harness $$phase build/serial-quick.commands; done | tee build/serial_phase_test.log
-precision: build/serial-precision.commands build/serial_obj/Vserial_harness
-	build/serial_obj/Vserial_harness 0 build/serial-precision.commands | tee build/serial_precision_test.log
+serial: build/stream.commands build/serial_obj/Vserial_harness
+	build/serial_obj/Vserial_harness 0 build/stream.commands | tee build/serial_test.log
+precision: serial
 render reference video: serial
 lint: $(ASSETS) | build
 	$(VERILATOR) --lint-only $(VFLAGS) --top-module top $(RTL) $(GOWIN_HOME)/bin/prim_syn.v > build/lint.log 2>&1

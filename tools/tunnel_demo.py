@@ -66,7 +66,7 @@ class Tunnel:
         if not isinstance(background,int) or not 0<=background<=65535: raise ValueError('background must be RGB565')
         self.speed = speed
         self.segments = segments
-        self.spacing = 22./segments
+        self.spacing = 18./segments
         self.fog = Fog(8., 12.) if fog else None
         self.guard_band = guard_band
         self.homogeneous = homogeneous and RENDER_WIDTH==640
@@ -340,7 +340,7 @@ def print_profile(samples):
           f'packet {avg("packet_ms"):.2f}, patch fallback {avg("encode_ms"):.2f}); '
           f'request wire {avg("wire_min_ms"):.2f}; write {avg("write_ms"):.2f}; '
           f'ACK wait {avg("ack_wait_ms"):.2f}; reads {avg("read_calls"):.1f}; TX {avg("tx_bytes"):.0f} B; '
-          f'retries {avg("retries"):.2f}; transport {samples[-1].get("transport", "legacy")}')
+          f'retries {avg("retries"):.2f}; transport {samples[-1].get("transport", "stream")}')
 
 
 def benchmark(tunnel, fps=60):
@@ -397,7 +397,7 @@ def main(argv=None):
     p.add_argument('--background', type=parse_background, default=BACKGROUND, metavar='COLOR',
                    help='background colour name or #RRGGBB (default: black)')
     p.add_argument('--profile', action='store_true')
-    p.add_argument('--transport', choices=('auto', 'stream', 'legacy'), default='auto')
+    p.add_argument('--transport', choices=('auto', 'stream'), default='auto')
     p.add_argument('--preview', type=Path, help='save a still image, or a two-second .gif, without a board')
     p.add_argument('--frames', type=Path, metavar='DIRECTORY',
                    help='render numbered PNGs without a board until Ctrl-C')
@@ -416,7 +416,7 @@ def main(argv=None):
         p.error('--frames cannot be combined with --preview or --benchmark')
     if args.verilator and args.frames is None:
         p.error('--verilator requires --frames')
-    if args.verilator and (args.baud!=BAUD or args.transport=='legacy'):
+    if args.verilator and args.baud!=BAUD:
         p.error('Verilator capture uses 3 Mbaud frame-stream transport')
     try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous, solid=args.solid, gouraud=args.gouraud, background=args.background)
     except ValueError as error: p.error(str(error))

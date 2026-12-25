@@ -72,19 +72,18 @@ def main():
         command(FRAME_STREAM,body,capture);base=scene
         if i==0:
             invalid=bytearray(transfer_payload(prepare_transfer(scene,base,generation)))
-            invalid[0]&=~2  # Colored fog without a fog table is invalid.
-            command(FRAME_STREAM,bytes(invalid),status=2)
             invalid[0]|=16  # Higher flag bits remain reserved.
             command(FRAME_STREAM,bytes(invalid),status=2)
+            invalid[0]|=32
+            command(FRAME_STREAM,bytes(invalid),status=2)
             command(GET_STATUS,capture=capture)
-    # A legacy stream with fog and a colored clear color still fades to black.
+    # The marker is host-side detection only; it does not select an FPGA mode.
     scene=replace(prepare_scene(triangles,background=0xf81f,fog=Fog(2,10)),
                   fog_table=bytes([0]*64),colored_fog=False)
     body=transfer_payload(prepare_transfer(scene,base,generation));generation+=1
-    capture=str(out/'legacy-black.rgb565')
+    capture=str(out/'unmarked-colored.rgb565')
     reference.raster(pack_triangles(triangles),background=scene.background,
-                     fog_table=scene.fog_table,fog_shift=scene.fog_shift,
-                     fog_color_enabled=False).astype('<u2').tofile(capture)
+                     fog_table=scene.fog_table,fog_shift=scene.fog_shift).astype('<u2').tofile(capture)
     command(FRAME_STREAM,body,capture);base=scene
     command(GET_STATUS)
     (out/'scene.commands').write_text('\n'.join(lines)+'\n')

@@ -102,9 +102,6 @@ class TunnelTests(unittest.TestCase):
         client=Client.__new__(Client);client.primitive_limit=80;client._features=32767;client.transport='stream'
         with self.assertRaisesRegex(RuntimeError,'updated FPGA bitstream'):
             client.present_prepared(enabled.scene)
-        client._features=65535;client.transport='legacy'
-        with self.assertRaisesRegex(RuntimeError,'require frame streaming'):
-            client.present_prepared(enabled.scene)
 
     def test_guard_band_is_opt_in_and_rejects_unsafe_ranges(self):
         vertices=(Vertex(-50,120,.2),Vertex(300,30,.2),Vertex(180,430,.2))

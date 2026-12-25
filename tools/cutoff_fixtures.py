@@ -22,16 +22,10 @@ def main():
     # an active span; the lower lines must still clear and finish normally.
     triangles=[Triangle((Vertex(0,0,.01+i*.003),Vertex(RENDER_WIDTH,0,.01+i*.003),Vertex(0,96,.01+i*.003)),
                         texture=None,rectangle=True,color=(i+1)*512+31) for i in range(64)]
-    for stream in (False,True):
+    for _ in range(2):
         scene=prepare_scene(triangles,0x1102)
-        if stream:
-            data=transfer_payload(prepare_transfer(scene,base,generation));generation+=1
-            command(FRAME_STREAM,data,'cutoff')
-        else:
-            command(BEGIN_SCENE,struct.pack('<H',scene.background))
-            for i in range(0,len(scene.records),2): command(DRAW_PREPARED,b''.join(scene.records[i:i+2]))
-            for data in scene.bins: command(WRITE_BINS,data)
-            generation+=1;command(PRESENT,capture='cutoff')
+        data=transfer_payload(prepare_transfer(scene,base,generation));generation+=1
+        command(FRAME_STREAM,data,'cutoff')
         command(GET_STATUS)
         # Empty scene proves the abandoned descriptor/span state cannot leak
         # into later lines or a new scene, including streamed delta baselines.
@@ -55,6 +49,6 @@ def main():
     command(GET_STATUS)
     args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text('\n'.join(lines)+'\n')
-    print(f'{len(lines)} commands; legacy/streamed overload, partial spans, clean lines and recovery')
+    print(f'{len(lines)} commands; streamed overload, partial spans, clean lines and recovery')
 
 if __name__=='__main__': main()

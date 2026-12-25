@@ -16,7 +16,7 @@ module fragments #(parameter DITHER=1) (
     input wire [7:0] pixel_light,pixel_blue,
     input wire wrap_uv,
     input wire [20:0] wrap_region,
-    input wire fog_enabled,fog_color_enabled,fog_write,fog_bank,
+    input wire fog_enabled,fog_write,fog_bank,
     input wire [3:0] fog_shift,
     input wire [5:0] fog_address,
     input wire [7:0] fog_data,
@@ -127,7 +127,7 @@ module fragments #(parameter DITHER=1) (
         fog_color0<=fog_color_pre;
         fog_in_color<=fog_color0;
         fog_product<=fog_gain*fog_lookup;
-        fog_inverse<=fog_color_enabled ? 8'd128-fog_lookup : 8'd0;
+        fog_inverse<=8'd128-fog_lookup;
         fog_color<=fog_in_color;
     end
     reg [3:0] light_pointer;

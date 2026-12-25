@@ -112,7 +112,7 @@ class FogTests(unittest.TestCase):
         self.assertEqual(int(reference.raster(records,background=background,
                                              fog_table=bytes(64))[20,20]),background)
 
-    def test_colored_fog_stream_flag_and_legacy_black_fog(self):
+    def test_colored_fog_stream_marker(self):
         from dataclasses import replace
         triangle=Triangle((Vertex(0,0,.2),Vertex(100,0,.2),Vertex(0,100,.2)),texture=None)
         scene=prepare_scene([triangle],background=0xf81f,fog=Fog(2,10))
@@ -120,16 +120,14 @@ class FogTests(unittest.TestCase):
         wire=transfer_payload(prepare_transfer(scene,None,0))
         self.assertEqual(wire[0]&11,11)
         self.assertEqual(decode_transfer(wire,None,0)[2],scene.background)
-        legacy=replace(scene,colored_fog=False)
-        self.assertEqual(transfer_payload(prepare_transfer(legacy,None,0))[0]&8,0)
+        unmarked=replace(scene,colored_fog=False)
+        self.assertEqual(transfer_payload(prepare_transfer(unmarked,None,0))[0]&8,0)
         client=Client.__new__(Client)
         client._stream_scene=None;client._stream_generation=0;client.capabilities={'baud':3_000_000}
         client.command=Mock(side_effect=DeviceError(2,b'\x02'))
         with self.assertRaisesRegex(RuntimeError,'may need an updated bitstream'):
             client._present_stream(scene)
-        invalid=bytearray(wire);invalid[0]&=~2
-        with self.assertRaisesRegex(ValueError,'invalid frame header'):decode_transfer(invalid,None,0)
-        invalid[0]|=16
+        invalid=bytearray(wire);invalid[0]|=16
         with self.assertRaisesRegex(ValueError,'invalid frame header'):decode_transfer(invalid,None,0)
 
     def test_range_and_visibility(self):

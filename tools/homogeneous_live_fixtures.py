@@ -53,15 +53,11 @@ def main():
         if i==1:command(FRAME_STREAM,capture=capture,packet=packet)
         print(f'scene {i}: homogeneous={bool(scene.features&FEATURE_HOMOGENEOUS)}, fog={fog}, solid={solid}, gouraud={gouraud}, '
               f'visible={frame.visible_primitives}, slots={len(scene.records)}',flush=True)
-    # A legacy BEGIN/PRESENT after a homogeneous scene must clear the scene mode.
-    legacy=Triangle((Vertex(40,40,.2),Vertex(500,100,.2),Vertex(120,400,.2)),texture=None,color=0xffff)
-    legacy_scene=prepare_scene([legacy]);legacy_capture=str(out/'legacy.rgb565')
-    reference.raster(pack_triangles([legacy])).astype('<u2').tofile(legacy_capture)
-    command(BEGIN_SCENE,struct.pack('<H',0));command(DRAW_PREPARED,legacy_scene.records[0])
-    for packet in legacy_scene.bins:command(WRITE_BINS,packet)
-    generation+=1;command(PRESENT,capture=legacy_capture)
-    command(GET_STATUS)
+    # Removed upload commands must be rejected without changing the displayed frame.
+    for opcode in (BEGIN_SCENE, DRAW_PREPARED, WRITE_BINS, PRESENT, 0x13):
+        command(opcode, status=1)
+    command(GET_STATUS, capture=old_capture)
     (out/'live.commands').write_text('\n'.join(lines)+'\n')
-    print(f'{len(lines)} commands; stream/legacy and fog transitions with rejected frame')
+    print(f'{len(lines)} commands; stream and fog transitions; old commands rejected with rejected frame')
 
 if __name__=='__main__':main()

@@ -69,20 +69,13 @@ def budget_bound(records):
 
 def main():
     import serial_fixtures as reference
+    from frame_codec import prepare_transfer, transfer_payload
     slug=Slug(); indices,palette=slug.atlas()
     from atlas import decode
     reference.ATLAS=decode(indices,palette)
-    commands=[]; staged=[]; sequence=20000
+    commands=[]; sequence=20000; generation=0; base=None
     def command(op,payload=b'',status=0,capture='-'):
         nonlocal sequence
-        if op==BEGIN_SCENE: staged.clear()
-        if op==DRAW_PREPARED and status==0:
-            staged.extend(payload[i:i+96] for i in range(0,len(payload),96))
-        if op==PRESENT and status in (0,6):
-            for bins in bin_packets(staged): command(WRITE_BINS,bins)
-        if op==DRAW_TRIANGLES:
-            for chunk,expected in reference.draw_payloads(payload,status): command(DRAW_PREPARED,chunk,expected,capture)
-            return
         commands.append(f'{status} {encode_packet(op,sequence,payload).hex()} {capture}'); sequence+=1
     command(GET_FEATURES)
     for payload in atlas_packets(indices,palette): command(WRITE_TEXTURE,payload)
@@ -98,14 +91,16 @@ def main():
         if slug.eyes is not None:
             command(WRITE_TEXTURE,palette_payload(slug.eyes.palette_start,slug.eye_palette(seconds)))
             reference.ATLAS=decode(*slug.atlas(seconds))
-        records=pack_triangles(slug.triangles(seconds,scale=scale))
-        command(BEGIN_SCENE,struct.pack('<H',BACKGROUND))
-        for start in range(0,len(records),5): command(DRAW_TRIANGLES,b''.join(records[start:start+5]))
+        triangles=slug.triangles(seconds,scale=scale)
+        records=pack_triangles(triangles)
+        scene=prepare_scene(triangles,BACKGROUND)
+        payload=transfer_payload(prepare_transfer(scene,base,generation))
+        generation+=1; base=scene
         capture=f'build/slug_{i}.rgb565'
         reference.raster(records,BACKGROUND).astype('<u2').tofile(capture)
         # Check admission as well as pixels; modified assets or settings can
         # still exceed the budget even though the default sampled orbit fits.
-        command(PRESENT,capture=capture)
+        command(FRAME_STREAM,payload,capture=capture)
         print(f'Fixture {i}: {seconds:.2f}s, {len(records)} primitives, bound {budget_bound(records)} clocks')
     Path('build/slug.commands').write_text('\n'.join(commands)+'\n')
     slug.preview('build/slug.png')

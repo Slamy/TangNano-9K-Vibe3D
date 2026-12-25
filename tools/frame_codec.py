@@ -121,7 +121,7 @@ def transfer_payload(transfer):
 def decode_transfer(payload, base, generation):
     if len(payload)<8: raise ValueError('short frame header')
     flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
-    if flags>15 or (flags&8 and not flags&2) or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+    if flags>15 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
     keyframe=bool(flags&1)
     fogged=bool(flags&2)
     if (keyframe and bgen!=0) or (not keyframe and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')

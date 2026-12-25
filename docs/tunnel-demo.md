@@ -67,8 +67,7 @@ if a face cannot be represented safely. Texture, depth and lighting planes
 come from the original face and are shared with its clipped fallback, reducing
 visible jumps as the representation changes. Homogeneous edges conservatively
 cover the quantized clipped triangles to avoid gaps at shared edges. This path remains opt-in pending
-hardware verification. Older firmware and legacy transport use clipped
-triangles. Previews and offline benchmarks use the selected path.
+hardware verification. Use `--no-homogeneous` for clipped triangles. Previews and offline benchmarks use the selected path.
 
 The host keeps eligible viewport-crossing triangles intact, using the existing
 renderer to limit spans to the screen. It falls back to clipping when the
@@ -86,7 +85,7 @@ can become visible.
 
 `--speed` is forward speed in world units/second; the default is 2.4.
 `--seconds` sets the starting animation time. A GIF preview contains two
-seconds at 12 FPS; other preview formats save one image. Previews use the independent software rasterizer. Fog requires streaming, which is selected automatically when supported. Without fog, legacy transport is also available.
+seconds at 12 FPS; other preview formats save one image. Previews use the independent software rasterizer. The client requires streaming firmware for scene uploads.
 
 `--frames DIRECTORY` renders `frame_000000.png`, `frame_000001.png`, and so
 on, until Ctrl-C. It uses the software rasterizer and advances animation by

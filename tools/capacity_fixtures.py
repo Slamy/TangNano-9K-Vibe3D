@@ -54,23 +54,11 @@ def main():
     body=transfer_payload(prepare_transfer(bad,None,generation))
     assert 8192<len(body)<=MAX_FRAME_PAYLOAD
     command(FRAME_STREAM,body,status=5)
-    # Recover after rejected streams and test all three legacy bin chunks.
+    # Recover with a complete 80-slot streamed scene.
     commit(ts,'recovered')
-    scene=prepare_scene(ts,BACKGROUND)
-    command(BEGIN_SCENE,struct.pack('<H',BACKGROUND))
-    for i in range(0,80,2): command(DRAW_PREPARED,b''.join(scene.records[i:i+2]))
-    command(DRAW_PREPARED,scene.records[0],status=4)
-    command(ABORT_SCENE)
-    command(BEGIN_SCENE,struct.pack('<H',BACKGROUND))
-    for i in range(0,80,2): command(DRAW_PREPARED,b''.join(scene.records[i:i+2]))
-    for payload in scene.bins: command(WRITE_BINS,payload)
-    # Offset 255 still addresses the final 45 words through one legacy packet.
-    command(WRITE_BINS,bytes((255,45))+bins_image(scene)[510:])
-    generation+=1
-    command(PRESENT,capture=str(out/'recovered.rgb565'))
     command(GET_STATUS)
     (out/'scene.commands').write_text('\n'.join(lines)+'\n')
-    print(f'{len(lines)} commands; 80-slot terrain, transitions, source 79, long streams and legacy recovery')
+    print(f'{len(lines)} commands; 80-slot terrain, transitions, source 79, long streams and recovery')
 
 
 if __name__=='__main__': main()

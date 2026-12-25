@@ -75,8 +75,8 @@ class CubeLoopTests(unittest.TestCase):
         # Animation samples elapsed time instead of advancing by frame count.
         self.assertNotEqual(auto.frames[0].records, auto.frames[-1].records)
 
-    def test_lower_rates_and_legacy_keep_host_pacing(self):
-        for fps, transport in ((30, 'stream'), (60, 'legacy')):
+    def test_lower_rates_keep_host_pacing(self):
+        for fps, transport in ((30, 'stream'),):
             with self.subTest(fps=fps, transport=transport):
                 clock, device, output = self.run_demo(fps=fps, transport=transport)
                 self.assertEqual(len(clock.sleeps), len(device.frames))

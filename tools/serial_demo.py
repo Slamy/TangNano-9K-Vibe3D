@@ -96,7 +96,7 @@ def print_profile(samples):
           f'write {average("write_ms"):.2f}; ACK wait {average("ack_wait_ms"):.2f}; '
           f'TX {average("tx_bytes"):.0f} B; RX {average("rx_bytes"):.0f} B; '
           f'retries {average("retries"):.2f}; pacing {average("pacing_ms"):.2f}; '
-          f'transport {samples[-1].get("transport", "legacy")}')
+          f'transport {samples[-1].get("transport", "stream")}')
 
 
 def main(argv=None):
@@ -123,7 +123,7 @@ def main(argv=None):
         "--duration", type=float, default=0, help="seconds; zero runs until Ctrl-C"
     )
     parser.add_argument('--profile', action='store_true', help='report preparation, serial and pacing timings')
-    parser.add_argument('--transport', choices=('auto', 'stream', 'legacy'), default='auto')
+    parser.add_argument('--transport', choices=('auto', 'stream'), default='auto')
     parser.add_argument('--pacing', choices=('auto', 'host'), default='auto',
                         help='auto: streamed ACKs pace 60 FPS; host: use the previous timer for comparison')
     args = parser.parse_args(argv)

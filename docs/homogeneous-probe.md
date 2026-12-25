@@ -98,7 +98,7 @@ The initial trial's marker was not feature-negotiated. The integrated path
 uses feature bit 15 plus FRAME_STREAM flag bit 2; without the scene flag,
 the marker retains its old meaning. Homogeneous mode is currently used only
 for eligible wrapped textured tunnel triangles, with conservative numeric checks
-and clipping fallback. Old firmware and legacy transport use clipped geometry.
+and clipping fallback. Use `--no-homogeneous` for clipped geometry.
 The host still performs original clipping to obtain the attribute plane; a
 single Gouraud plane can differ from the clipped fan. The isolated trial
 bitstreams are not substitutes for the production build.

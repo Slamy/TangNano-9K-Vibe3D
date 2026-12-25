@@ -326,10 +326,7 @@ def print_profile(samples):
           f'TX {average("tx_bytes"):.0f} B; RX {average("rx_bytes"):.0f} B; retries {average("retries"):.2f}; '
           f'eye palette {average("eye_palette_ms"):.2f} ({average("eye_updates"):.2f} updates/frame); '
           f'pacing {average("pacing_ms"):.2f} (overshoot {average("pacing_overshoot_ms"):.2f}); '
-          f'transport {samples[-1].get("transport","legacy")}')
-    if samples[-1].get('transport')=='legacy':
-        print(f'Legacy commands (ms): BEGIN {average("begin_ms"):.2f}; DRAW {average("draw_ms"):.2f}; '
-              f'BINS {average("bins_ms"):.2f}; PRESENT {average("present_ms"):.2f}')
+          f'transport {samples[-1].get("transport","stream")}')
 
 PROFILE_COLUMNS=('seconds','scene_seconds','generation','cycles','lod','transport','primitives',
                  'prepare_ms','prepare_cpu_ms','geometry_ms','pack_ms','patch_ms','prepare_wait_ms',
@@ -362,7 +359,7 @@ def main(argv=None):
     parser.add_argument('--eye-light-hz',type=float,default=30.,help='eye palette update rate; 0 freezes the initial eye light (default 30 Hz)')
     parser.add_argument('--ambient',type=float,default=.25,help='ambient light strength (default .25)')
     parser.add_argument('--diffuse',type=float,default=.75,help='directional light strength (default .75)')
-    parser.add_argument('--transport',choices=('auto','stream','legacy'),default='auto',help='frame transfer protocol (default auto)')
+    parser.add_argument('--transport',choices=('auto','stream'),default='auto',help='frame-stream transport')
     parser.add_argument('--profile',action='store_true',help='report CPU, command and presentation timings')
     parser.add_argument('--profile-csv',type=Path,help='write per-frame timings and animation time to CSV (enables --profile)')
     parser.add_argument('--pacing',choices=('auto','host'),default='auto',help='auto: streamed ACKs pace 60 FPS; host: use the previous host timer for comparison')
