@@ -120,3 +120,6 @@ The pattern is stable in screen coordinates and has no per-pixel cycle or UART
 payload cost. It is independent of RGB565 colour dithering and applies to
 textured, solid and vertex-coloured primitives. Updated clients require fog
 feature bits 13 and 14, because the host samples the fog table at bin boundaries.
+The host chooses the finest table shift that includes the fully visible
+boundary when representable. This prevents a depth-scale change from making
+the saturated table entry unexpectedly darken nearby surfaces.

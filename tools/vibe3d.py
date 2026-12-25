@@ -589,12 +589,17 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
         records=prepare_records(quantized);keys=tuple(t.cache_key for t in triangles);extra_features=0
     else:
         records,keys,extra_features=_record_builder(quantized,scale)
-    # Scale the table to the fog range, using as many of its 64 entries as
-    # possible. Values above the table saturate to the fully visible entry.
-    near_q=min(262144,scale/fog.near) if fog else 0
-    fog_shift=max(0,min(12,math.floor(math.log2(max(1,near_q)))-5)) if fog else 12
+    # Choose the finest shift that includes the fully visible boundary in
+    # entries 0..63. Otherwise saturated indices can darken even near pixels
+    # when scene depth scaling moves just below a power-of-two threshold.
+    near_q=scale/fog.near if fog else 0
+    fog_shift=0 if fog else 12
+    while fog and fog_shift<12 and (63<<fog_shift)<near_q:
+        fog_shift+=1
     step=1<<fog_shift
-    fog_table=None if fog is None else bytes(0 if i==0 else round(128*fog.visibility((i*step)/scale)) for i in range(64))
+    fog_table=None if fog is None else bytes(0 if i==0 else
+        128 if i==63 and 63*step<near_q<=262144 else
+        round(128*fog.visibility((i*step)/scale)) for i in range(64))
     struct.pack('<H',background)  # Reject bad backgrounds before any command.
     features=FEATURE_PREPARED | FEATURE_ATLAS | extra_features
     if len(records)>64: features|=FEATURE_PRIMITIVES_80

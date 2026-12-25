@@ -37,6 +37,27 @@ class FogTests(unittest.TestCase):
         scene=prepare_scene([triangle],fog=Fog(24,64))
         self.assertGreaterEqual(len(set(scene.fog_table)),20)
 
+    def test_tunnel_depth_scale_threshold_keeps_near_surfaces_fully_visible(self):
+        from tunnel_demo import Tunnel,prepare_frame as prepare_tunnel
+        model=Tunnel(solid=True,fog=True,gouraud=False,homogeneous=True,background=0xf800)
+        before=prepare_tunnel(model,43/60).scene
+        after=prepare_tunnel(model,44/60).scene
+        self.assertEqual((before.fog_shift,after.fog_shift),(10,10))
+        self.assertEqual((before.fog_table[-1],after.fog_table[-1]),(128,128))
+        self.assertLessEqual(max(abs(a-b) for a,b in zip(before.fog_table,after.fog_table)),1)
+
+    def test_fog_table_saturates_at_reachable_near_boundary(self):
+        triangle=Triangle((Vertex(0,0,1),Vertex(200,0,.5),Vertex(0,200,.5)),texture=None)
+        scene=prepare_scene([triangle],fog=Fog(1,2))
+        self.assertEqual(scene.fog_shift,12)
+        self.assertEqual(scene.fog_table[-1],128)
+        below_one=Triangle((Vertex(0,0,.9),Vertex(200,0,.5),Vertex(0,200,.5)),texture=None)
+        self.assertEqual(prepare_scene([below_one],fog=Fog(1,2)).fog_table[-1],128)
+        # If the near boundary is beyond the representable depth range, do
+        # not falsely make the closest available entry fully visible.
+        unreachable=prepare_scene([triangle],fog=Fog(.5,2))
+        self.assertLess(unreachable.fog_table[-1],128)
+
 
     def test_old_fog_firmware_is_rejected_before_upload(self):
         vertices=(Vertex(10,10,.5),Vertex(100,10,.25),Vertex(10,100,.1))

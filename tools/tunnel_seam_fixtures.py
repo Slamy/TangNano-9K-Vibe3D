@@ -14,12 +14,13 @@ def main():
     def command(op,body=b'',capture='-'):
         lines.append(f'0 {encode_packet(op,len(lines),body).hex()} {capture} -1 {generation}')
     command(GET_FEATURES)
-    cases=((1.5,False,True),(1.5,True,True),(2.5,False,True),(2.5,True,True),
-           (2.45,False,False),(2.45,True,False))
-    for i,(seconds,homogeneous,gouraud) in enumerate(cases):
-        model=Tunnel(solid=True,fog=False,homogeneous=homogeneous,gouraud=gouraud,background=0xf800)
+    cases=((1.5,False,True,False),(1.5,True,True,False),(2.5,False,True,False),(2.5,True,True,False),
+           (2.45,False,False,False),(2.45,True,False,False),
+           (43/60,True,False,True),(44/60,True,False,True))
+    for i,(seconds,homogeneous,gouraud,fog) in enumerate(cases):
+        model=Tunnel(solid=True,fog=fog,homogeneous=homogeneous,gouraud=gouraud,background=0xf800)
         triangles=model.triangles(seconds)
-        if not any(t.guard_band for t in triangles):raise RuntimeError('fixture needs guard-band triangles')
+        if i<6 and not any(t.guard_band for t in triangles):raise RuntimeError('fixture needs guard-band triangles')
         scene=prepare_frame(model,seconds).scene
         capture=str(out/f'scene{i}.rgb565')
         render_tunnel(scene,triangles,pack_triangles(triangles),None).tofile(capture)
