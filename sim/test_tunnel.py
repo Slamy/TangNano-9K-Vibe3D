@@ -193,6 +193,39 @@ class TunnelTests(unittest.TestCase):
             main(['--background','pink','--homogeneous','--preview','unused.png'])
         self.assertEqual(preview.call_args.args[0].background,parse_background('pink'))
 
+    def test_numbered_preview_frames_and_interrupt(self):
+        class FakeImage:
+            def save(self,output,format):
+                if format!='PNG':raise AssertionError(format)
+                output.write(b'frame')
+        model=Tunnel()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(model,'image',side_effect=lambda seconds:FakeImage()) as render:
+                self.assertEqual(model.preview_frames(tmp,seconds=2,fps=10,duration=.2),2)
+                self.assertEqual([c.args[0] for c in render.call_args_list],[2,2.1])
+            self.assertEqual((Path(tmp)/'frame_000000.png').read_bytes(),b'frame')
+            self.assertEqual((Path(tmp)/'frame_000001.png').read_bytes(),b'frame')
+            with patch.object(model,'image') as render, self.assertRaises(FileExistsError):
+                model.preview_frames(tmp,fps=10,duration=.1)
+            render.assert_not_called()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(model,'image',side_effect=[FakeImage(),KeyboardInterrupt()]):
+                self.assertEqual(model.preview_frames(tmp,fps=10),1)
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()),['frame_000000.png'])
+
+    def test_frames_option_reaches_preview(self):
+        with patch.object(Tunnel,'preview_frames',autospec=True) as preview, contextlib.redirect_stdout(io.StringIO()):
+            main(['--solid','--frames','output','--fps','12','--seconds','3','--duration','2'])
+        self.assertTrue(preview.call_args.args[0].solid)
+        self.assertEqual(preview.call_args.args[1:],(Path('output'),3.,12.,2.))
+
+    def test_verilator_frames_option_reaches_capture(self):
+        with patch('tunnel_verilator.render_frames') as capture, contextlib.redirect_stdout(io.StringIO()):
+            main(['--solid','--frames','output','--verilator','--rtl-phase','4',
+                  '--fps','12','--seconds','3','--duration','2'])
+        self.assertTrue(capture.call_args.args[0].solid)
+        self.assertEqual(capture.call_args.args[1:],(Path('output'),3.,12.,2.,4,'video'))
+
     def test_guard_band_covers_clipped_reference_at_shared_edges(self):
         import numpy as np
         from homogeneous_reference import homogeneous_mask,triangle_mask

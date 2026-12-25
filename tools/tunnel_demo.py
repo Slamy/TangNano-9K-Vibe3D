@@ -228,6 +228,25 @@ class Tunnel:
         else:
             self.image(seconds).save(path)
 
+    def preview_frames(self, directory, seconds=0, fps=60, duration=0):
+        """Render numbered PNGs at fixed animation intervals until stopped."""
+        directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
+        index=0
+        try:
+            while not duration or index/fps<duration:
+                path=directory/f'frame_{index:06d}.png'
+                if path.exists():raise FileExistsError(f'refusing to overwrite {path}; choose an empty directory')
+                frame=self.image(seconds+index/fps)
+                with path.open('xb') as output:
+                    try:frame.save(output,format='PNG')
+                    except BaseException:
+                        output.close();path.unlink(missing_ok=True);raise
+                print(f'Wrote {path}',flush=True)
+                index+=1
+        except KeyboardInterrupt:
+            print(f'\nStopped after {index} frames.')
+        return index
+
 
 @dataclass(frozen=True)
 class Frame:
@@ -380,15 +399,37 @@ def main(argv=None):
     p.add_argument('--profile', action='store_true')
     p.add_argument('--transport', choices=('auto', 'stream', 'legacy'), default='auto')
     p.add_argument('--preview', type=Path, help='save a still image, or a two-second .gif, without a board')
+    p.add_argument('--frames', type=Path, metavar='DIRECTORY',
+                   help='render numbered PNGs without a board until Ctrl-C')
+    p.add_argument('--verilator', action='store_true',
+                   help='with --frames, capture simulated FPGA scanout instead of software previews')
+    p.add_argument('--rtl-phase', type=int, choices=range(15), default=7,
+                   help='relative simulated pixel/render clock phase (0–14; default: 7)')
+    p.add_argument('--rtl-capture', choices=('video','scene'), default='video',
+                   help='capture every simulated refresh (default) or one image per submitted scene')
     p.add_argument('--benchmark', action='store_true', help='profile 720 host frames without a board')
     args = p.parse_args(argv)
     if not math.isfinite(args.fps) or args.fps <= 0 or args.baud <= 0 or \
        not math.isfinite(args.duration) or args.duration < 0 or not math.isfinite(args.seconds):
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
+    if args.frames is not None and (args.preview is not None or args.benchmark):
+        p.error('--frames cannot be combined with --preview or --benchmark')
+    if args.verilator and args.frames is None:
+        p.error('--verilator requires --frames')
+    if args.verilator and (args.baud!=BAUD or args.transport=='legacy'):
+        p.error('Verilator capture uses 3 Mbaud frame-stream transport')
     try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous, solid=args.solid, gouraud=args.gouraud, background=args.background)
     except ValueError as error: p.error(str(error))
     if args.preview:
         tunnel.preview(args.preview, args.seconds); print(f'Wrote {args.preview}'); return
+    if args.frames is not None:
+        try:
+            if args.verilator:
+                from tunnel_verilator import render_frames
+                render_frames(tunnel,args.frames,args.seconds,args.fps,args.duration,args.rtl_phase,args.rtl_capture)
+            else: tunnel.preview_frames(args.frames,args.seconds,args.fps,args.duration)
+        except (FileExistsError,RuntimeError) as error: p.error(str(error))
+        return
     if args.benchmark: benchmark(tunnel, args.fps); return
     with Client(args.port, args.baud, transport=args.transport) as client:
         if tunnel.homogeneous and (client.transport_name!='stream' or not client.get_features()&FEATURE_HOMOGENEOUS):

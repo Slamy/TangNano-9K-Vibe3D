@@ -206,6 +206,10 @@ tunnel-seams: build/serial_obj/Vserial_harness
 	$(PYTHON) tools/tunnel_seam_fixtures.py
 	build/serial_obj/Vserial_harness 7 build/tunnel-seams/scene.commands --profile --max-cycles=1980
 
+.PHONY: tunnel-rtl-capture-test
+tunnel-rtl-capture-test: build/serial_obj/Vserial_harness
+	$(PYTHON) sim/test_tunnel_verilator.py
+
 .PHONY: uart4m-unit
 build/uart4m_obj/Vuart4m: rtl/uart.sv sim/uart4m.sv | build
 	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-fatal --top-module uart4m --Mdir build/uart4m_obj rtl/uart.sv sim/uart4m.sv > build/uart4m_compile.log 2>&1

@@ -35,6 +35,8 @@ at 60 Hz even when a scene update takes longer.
 ```sh
 python3 tools/tunnel_demo.py --preview build/tunnel/still.png --seconds 1
 python3 tools/tunnel_demo.py --preview build/tunnel/flythrough.gif
+python3 tools/tunnel_demo.py --frames build/tunnel/frames --fps 30
+python3 tools/tunnel_demo.py --frames build/tunnel/rtl-frames --verilator --fps 30
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --speed 4 --duration 20 --profile
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --segments 4 --profile
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --no-fog
@@ -83,6 +85,32 @@ can become visible.
 `--speed` is forward speed in world units/second; the default is 2.4.
 `--seconds` sets the starting animation time. A GIF preview contains two
 seconds at 12 FPS; other preview formats save one image. Previews use the independent software rasterizer. Fog requires streaming, which is selected automatically when supported. Without fog, legacy transport is also available.
+
+`--frames DIRECTORY` renders `frame_000000.png`, `frame_000001.png`, and so
+on, until Ctrl-C. It uses the software rasterizer and advances animation by
+`1/--fps` seconds per image, regardless of how long rendering takes. Add
+`--duration` to stop after that many seconds of animation and `--seconds` to
+set the starting pose. Existing frames are never overwritten; choose an empty
+directory for a new sequence.
+
+With `--frames DIRECTORY --verilator`, PNGs come from the simulated FPGA's
+640×480 video output instead. The command builds the Verilator UART/video
+harness if needed, uploads the scene (and atlas for textured walls), and
+streams frames until Ctrl-C or the requested animation duration. It reports
+deadline and scanline-clipping flags and the peak scanline cost; flags and
+peak are since simulator reset. `--rtl-phase` selects the relative simulated
+pixel/render clock phase from 0 to 14 (default 7).
+
+This mode models the UART and RTL clocks and captures every completed display
+refresh after the first scene is presented, including refreshes while later
+scenes are transferred. Repeated images can therefore occur. `--rtl-capture
+scene` instead saves one completed scanout per submitted scene. Animation
+poses advance by `1/--fps`; in video mode submissions are ACK-paced rather
+than delayed to match that interval. Rendering is slower than real time and
+host/USB scheduling, analog HDMI behaviour and placed FPGA timing are not
+simulated. The simulation pauses while the host prepares each next scene;
+fatal RTL assertions can stop the run.
+It requires Verilator, a C++ toolchain and the normal project dependencies.
 
 ## Validation
 

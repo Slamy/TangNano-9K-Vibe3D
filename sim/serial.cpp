@@ -45,10 +45,16 @@ int main(int argc,char** argv) {
     uint64_t overlap_cycles=0, fetch_overlap=0, triple_overlap=0;
     uint64_t state_counts[32]={};
     bool profile_commands=false;
+    bool capture_mode=false,capture_all=false,scene_presented=false;
+    unsigned captured_frames=0;
+    std::string dump_path;
     unsigned cycle_limit=1980;
     for(int i=3;i<argc;i++) {
         std::string arg=argv[i];
         if(arg=="--profile") profile_commands=true;
+        else if(arg=="--capture-mode") capture_mode=true;
+        else if(arg=="--all-scanouts") capture_all=true;
+        else if(arg.rfind("--dump-path=",0)==0) dump_path=arg.substr(12);
         else if(arg.rfind("--max-cycles=",0)==0) cycle_limit=std::stoul(arg.substr(13));
         else throw std::runtime_error("unknown harness option: "+arg);
     }
@@ -56,12 +62,26 @@ int main(int argc,char** argv) {
     bool profile_active=false,old_request_ready=false;
     uint64_t request_tick=0,validation_tick=0,wait_tick=0,commit_tick=0,reply_tick=0;
     uint64_t previous_stream_commit=0;
+    auto dump_frame=[&](const std::string& path,const std::vector<uint32_t>& pixels) {
+        std::ofstream file(path,std::ios::binary|std::ios::trunc);
+        require(bool(file),"cannot create scanout dump");
+        file<<"P6\n640 480\n255\n";
+        std::vector<char> rgb(pixels.size()*3);
+        for(size_t i=0;i<pixels.size();i++) {
+            rgb[3*i]=char(pixels[i]>>16);rgb[3*i+1]=char(pixels[i]>>8);rgb[3*i+2]=char(pixels[i]);
+        }
+        file.write(rgb.data(),rgb.size());
+        file.close(); require(bool(file),"cannot write scanout dump");
+    };
     auto step=[&]() {
         bool render=!freeze_render && time%6>=3,pixel=(time+phase)%15>=7;
         dut.render_clk=render; dut.pixel_clk=pixel; dut.eval(); time++;
         if(!dut.reset_render && dut.generation!=observed_generation)
             require(dut.raster_y>=480,"scene switched during active video: "+std::to_string(observed_generation)+" -> "+std::to_string(dut.generation)+" y="+std::to_string(dut.video_y)+" x="+std::to_string(dut.video_x));
-        if(profile_active && dut.generation!=observed_generation) commit_tick=time;
+        if(dut.generation!=observed_generation) {
+            scene_presented=true;
+            if(profile_active) commit_tick=time;
+        }
         observed_generation=dut.generation;
         if(render && !old_render && !dut.reset_render) {
             if(profile_active) {
@@ -78,9 +98,9 @@ int main(int argc,char** argv) {
             if(dut.fetch_during_prepare) fetch_overlap++;
             if(dut.three_stage_overlap) triple_overlap++;
             for(unsigned i=0;i<32;i++) if(dut.command_state & (1u<<i)) state_counts[i]++;
-            if(!allow_fault) require(!dut.deadline_error,"unexpected video deadline fault");
+            if(!allow_fault && !capture_mode) require(!dut.deadline_error,"unexpected video deadline fault");
             if(dut.render_done && dut.generation) {
-                require(dut.actual_cycles<cycle_limit,"scanline exceeded test cycle limit");
+                if(!capture_mode) require(dut.actual_cycles<cycle_limit,"scanline exceeded test cycle limit");
                 worst=std::max(worst,unsigned(dut.actual_cycles)); checked_lines++;
             }
             if(rx_phase<0) { if(!dut.uart_tx) { rx_phase=0; rx_count=UART_BIT_CLOCKS/2; rx_shift=0; } }
@@ -101,6 +121,13 @@ int main(int argc,char** argv) {
                 current[dut.video_y*640+dut.video_x]=(unsigned(dut.red)<<16)|(unsigned(dut.green)<<8)|dut.blue;
                 if(dut.video_x==639 && dut.video_y==479) {
                     latest=current; latest_generation=current_generation; frame_count++;
+                    if(capture_all && scene_presented) {
+                        require(!dump_path.empty(),"all-scanouts requires --dump-path");
+                        dump_frame(dump_path+"."+std::to_string(captured_frames)+".ppm",latest);
+                        std::cout<<"VIDEO "<<captured_frames++<<" "<<latest_generation<<" "
+                                 <<unsigned(dut.deadline_error)<<" "<<unsigned(dut.scanline_clipped)
+                                 <<" "<<worst<<std::endl;
+                    }
                 }
             }
         }
@@ -125,9 +152,12 @@ int main(int argc,char** argv) {
         dut.uart_rx=0; clocks(UART_BIT_CLOCKS); dut.uart_rx=1; clocks(4*UART_BIT_CLOCKS); send(0); clocks(100);
         require(received.empty(),"framing error produced a response");
     }
-    std::ifstream commands(argc>2 ? argv[2] : "build/serial.commands"); require(bool(commands),"missing command fixtures");
+    const std::string command_path=argc>2 ? argv[2] : "build/serial.commands";
+    std::ifstream commands;
+    std::istream* command_input=&std::cin;
+    if(command_path!="-") { commands.open(command_path); require(bool(commands),"missing command fixtures"); command_input=&commands; }
     std::string line; unsigned command_number=0;
-    while(std::getline(commands,line)) {
+    while(std::getline(*command_input,line)) {
         profile_active=false;
         std::istringstream input(line); int expected; std::string hex,capture;
         input>>expected>>hex>>capture;
@@ -205,9 +235,20 @@ int main(int argc,char** argv) {
                      <<" tag="<<profile_tag<<std::endl;
         }
         if(request[1]==0x16 && commit_tick) previous_stream_commit=commit_tick;
+        if(capture=="ack" && raw[6]==0) {
+            std::cout<<"ACK "<<unsigned(dut.generation)<<std::endl;
+            command_number++;continue;
+        }
         if(capture!="-" && raw[6]==0) {
             unsigned previous_frames=frame_count,expected_generation=dut.generation;
             while(frame_count<previous_frames+1 || latest_generation!=expected_generation) step();
+            if(capture=="dump") {
+                require(!dump_path.empty(),"dump requires --dump-path");
+                if(!capture_all) dump_frame(dump_path,latest);
+                std::cout<<"CAPTURE "<<expected_generation<<" "<<unsigned(dut.deadline_error)
+                         <<" "<<unsigned(dut.scanline_clipped)<<" "<<worst<<std::endl;
+                command_number++;continue;
+            }
             if(capture=="cutoff") {
                 require(dut.scanline_clipped,"overload did not report clipping");
                 require(latest[0]!=latest[639],"overload did not leave a partial span");
