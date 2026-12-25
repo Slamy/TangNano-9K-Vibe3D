@@ -222,6 +222,22 @@ class ProtocolTests(unittest.TestCase):
         client.command=lambda *args: self.fail('old firmware must be rejected before upload')
         with self.assertRaises(RuntimeError): client.present([])
 
+    def test_guard_triangle_touching_top_is_empty_and_never_binned(self):
+        points=(Vertex(100,0,.2),Vertex(0,-10,.2),Vertex(200,-10,.2))
+        ordered=guard_band_order(points,edge_padding=2)
+        self.assertIsNotNone(ordered)
+        for solid in (False,True):
+            for gouraud in (False,True):
+                kwargs={'texture':None,'color':0xaaaa} if solid else {'wrap':(0,0,128,128)}
+                raw=pack_triangles([Triangle(ordered,guard_band=True,gouraud=gouraud,**kwargs)])[0]
+                for padding in (0,2):
+                    descriptor=prepare_record(raw,guard_padding=padding)
+                    lo,hi=struct.unpack_from('<HH',descriptor)
+                    self.assertEqual((lo,hi&8191),(1,0))
+                    self.assertFalse(any(prepare_bins([descriptor])))
+        bad=bytearray(descriptor);struct.pack_into('<HH',bad,0,0,8191)
+        with self.assertRaisesRegex(ValueError,'outside viewport'):prepare_bins([bad])
+
     def test_material_descriptors(self):
         vertices=(Vertex(1,2,.2),Vertex(31,2,.2),Vertex(1,22,.2))
         for texture in (None,0):

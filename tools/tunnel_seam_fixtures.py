@@ -4,7 +4,8 @@ from pathlib import Path
 from frame_codec import prepare_transfer,transfer_payload
 from homogeneous_reference import render_tunnel
 from tunnel_demo import Tunnel,prepare_frame
-from vibe3d import FRAME_STREAM,GET_FEATURES,encode_packet,pack_triangles
+from vibe3d import (FRAME_STREAM,GET_FEATURES,Triangle,Vertex,encode_packet,
+                    guard_band_order,pack_triangles,prepare_scene)
 
 
 def main():
@@ -22,6 +23,15 @@ def main():
         render_tunnel(scene,triangles,pack_triangles(triangles),None).tofile(capture)
         payload=transfer_payload(prepare_transfer(scene,base,generation))
         generation+=1;command(FRAME_STREAM,payload,capture);base=scene
+    # A guard-band triangle touching y=0 has no visible pixel centres. It
+    # must upload as an empty descriptor and leave the red background intact.
+    import numpy as np
+    points=(Vertex(100,0,.2),Vertex(0,-10,.2),Vertex(200,-10,.2))
+    triangle=Triangle(guard_band_order(points),texture=None,color=0xffff,guard_band=True)
+    scene=prepare_scene([triangle],background=0xf800)
+    capture=str(out/'empty-top.rgb565');np.full((480,640),0xf800,dtype='<u2').tofile(capture)
+    payload=transfer_payload(prepare_transfer(scene,base,generation))
+    generation+=1;command(FRAME_STREAM,payload,capture)
     (out/'scene.commands').write_text('\n'.join(lines)+'\n')
     print(f'{len(lines)-1} red-background seam scenes')
 

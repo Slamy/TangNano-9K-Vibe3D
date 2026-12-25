@@ -439,11 +439,12 @@ def prepare_record(record: bytes, *, guard_padding=0) -> bytes:
         raise ValueError('invalid rectangle')
     if rectangle and gouraud: raise ValueError('Gouraud rectangles are unsupported')
     words=[0]*24
-    words[0]=(max(0,min(y))&65535)|((min(7680,max(y)-1)&65535)<<16)
+    y_min=max(0,min(y));y_max=min(7680,max(y)-1)
+    words[0]=(y_min&65535)|((y_max&65535)<<16)
     words[1]=(x[0]&65535)|((y[0]&65535)<<16)
     words[2:5]=p[0][2:5]
     left=(x[0]+7)//16; right=(x[1]-9)//16
-    empty=area<16 or (rectangle and left>right)
+    empty=area<16 or y_min>y_max or (rectangle and left>right)
     words[17]=(record[0]&3)|((record[1]&1)<<2)|(int(rectangle)<<3)
     if record[1]&4: words[17]|=(gain+1)<<24
     if rectangle and not empty: words[17]|=(left<<4)|(right<<14)
@@ -509,6 +510,7 @@ def prepare_bins(records):
     for index,record in enumerate(records):
         lo,hi=struct.unpack_from('<HH',record)
         hi&=8191
+        if lo>7680 or hi>7680: raise ValueError('descriptor scanline bounds outside viewport')
         first=(lo+7)//16; last=(hi+1-8)//16
         if first>last: continue
         for band in range(first//8,last//8+1):
