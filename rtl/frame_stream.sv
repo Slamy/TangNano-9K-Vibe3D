@@ -117,7 +117,7 @@ module frame_stream (
         // Arithmetic and comparisons finish here, ahead of the FSM enables.
         byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
         source_bad<=keyframe || byte_data>=80 || byte_data>=active_count;
-        flag_bad<=byte_data>3;count_bad<=byte_data>80;
+        flag_bad<=byte_data>7;count_bad<=byte_data>80;
         fog_gain_bad<=byte_data>128;fog_shift_bad<=byte_data>12;
         run_count_bad<=byte_data==0 || byte_data>8;
         run_end<={1'b0,word_index}+{byte_data,1'b0};

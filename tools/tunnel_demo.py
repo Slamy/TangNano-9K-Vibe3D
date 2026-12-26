@@ -2,6 +2,7 @@
 """Fly through a procedurally textured, Gouraud-lit rocky tunnel."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 import math
@@ -14,7 +15,8 @@ from demo_timing import uses_ack_pacing, usb_latency_timer
 from frame_codec import prepare_transfer, transfer_payload
 from serial_demo import clip_polygon
 from vibe3d import (BAUD, RENDER_WIDTH, MAX_PRIMITIVES, Client, Fog, PreparedScene,
-                    Triangle, Vertex, FRAME_STREAM, encode_packet, prepare_scene)
+                    Triangle, Vertex, FRAME_STREAM, encode_packet, prepare_scene, guard_band_order,
+                    FEATURE_HOMOGENEOUS, prepare_record)
 
 BACKGROUND = 0
 SECTORS = 8
@@ -45,7 +47,7 @@ def noise(ring, sector, salt=0):
 
 
 class Tunnel:
-    def __init__(self, speed=SPEED, segments=CELLS, fog=True):
+    def __init__(self, speed=SPEED, segments=CELLS, fog=True, guard_band=True, homogeneous=False):
         if not math.isfinite(speed) or not 0 < speed <= 20:
             raise ValueError('speed must be finite in (0,20]')
         if segments not in (3, 4): raise ValueError('segments must be 3 or 4')
@@ -53,6 +55,8 @@ class Tunnel:
         self.segments = segments
         self.spacing = 22./segments
         self.fog = Fog(8., 12.) if fog else None
+        self.guard_band = guard_band
+        self.homogeneous = homogeneous and RENDER_WIDTH==640
 
     @staticmethod
     def ring(index, spacing=SPACING):
@@ -65,7 +69,7 @@ class Tunnel:
             points.append((cx+radius*math.cos(angle), cy+radius*math.sin(angle), z))
         return points
 
-    def triangles(self, seconds):
+    def triangles(self, seconds, *, return_faces=False):
         if not math.isfinite(seconds): raise ValueError('seconds must be finite')
         travel = seconds*self.speed
         first = math.floor(travel/self.spacing)
@@ -93,12 +97,16 @@ class Tunnel:
                 row.append((*camera, j*.75, (first+k)*.8, gain))
             row.append((*row[0][:3], SECTORS*.75, row[0][4], row[0][5]))
             vertices.append(row)
-        triangles = []
+        triangles = []; near_faces = {}
         for k in range(self.segments):
             for j in range(SECTORS):
                 a, b = vertices[k][j:j+2]
                 d, c = vertices[k+1][j:j+2]
                 for half, face in enumerate(((a, c, b), (a, d, c))):
+                    # Keep one interpolation model throughout a face's
+                    # lifetime, including before it reaches the near plane.
+                    if return_faces and max(p[2] for p in face)>=NEAR:
+                        near_faces[(first+k,j,half)]=face
                     polygon = clip_polygon(face, lambda p: p[2]-NEAR)
                     polygon = [(RENDER_WIDTH/2+320*RENDER_WIDTH/640*x/z, 240-320*y/z,
                                 1/z, u/z, v/z, gain)
@@ -106,6 +114,21 @@ class Tunnel:
                     if len(polygon) < 3: continue
                     a0, b0, c0 = polygon[:3]
                     if (b0[0]-a0[0])*(c0[1]-a0[1])-(c0[0]-a0[0])*(b0[1]-a0[1]) <= 0: continue
+                    if self.guard_band and len(polygon)==3 and any(
+                            p[0]<0 or p[0]>RENDER_WIDTH or p[1]<0 or p[1]>480 for p in polygon):
+                        # Keep a safe partially off-screen triangle intact; the
+                        # FPGA bounds spans to the viewport. Other cases retain
+                        # the original clipping and fan triangulation path.
+                        candidate=tuple(Vertex(x,y,q,uq/q,vq/q,min(1.,max(0.,gain)))
+                                        for x,y,q,uq,vq,gain in polygon)
+                        ordered=guard_band_order(candidate)
+                        if ordered:
+                            xy=[(round(v.x*16),round(v.y*16)) for v in ordered]
+                            area=(xy[1][0]-xy[0][0])*(xy[2][1]-xy[0][1])-(xy[2][0]-xy[0][0])*(xy[1][1]-xy[0][1])
+                            if area>=16:
+                                triangles.append(Triangle(ordered,gouraud=True,wrap=(0,0,128,128),
+                                                          cache_key=('tunnel',first+k,j,half,0),guard_band=True))
+                                continue
                     for distance in (lambda p: p[0], lambda p: RENDER_WIDTH-p[0],
                                      lambda p: p[1], lambda p: 480-p[1]):
                         if polygon: polygon = clip_polygon(polygon, distance)
@@ -122,7 +145,7 @@ class Tunnel:
                                                   cache_key=('tunnel', first+k, j, half, fan)))
         if len(triangles) > MAX_PRIMITIVES:
             raise ValueError(f'clipped tunnel exceeds {MAX_PRIMITIVES} primitives')
-        return triangles
+        return (triangles,near_faces) if return_faces else triangles
 
     @staticmethod
     @lru_cache(maxsize=1)
@@ -167,8 +190,17 @@ class Tunnel:
         from vibe3d import pack_triangles
         reference.ATLAS = decode(*self.atlas())
         triangles = self.triangles(seconds)
-        scene = prepare_scene(triangles, BACKGROUND, fog=self.fog)
-        pixels = reference.raster(pack_triangles(triangles), BACKGROUND, fog_table=scene.fog_table,fog_shift=scene.fog_shift)
+        if self.segments==4:
+            empty=Vertex(0,0,.001)
+            triangles.extend(Triangle((empty,empty,empty),texture=None,color=0,cache_key=('tunnel-empty',i))
+                             for i in range(max(0,65-len(triangles))))
+        scene=prepare_frame(self,seconds).scene
+        raw=pack_triangles(triangles)
+        if self.homogeneous:
+            from homogeneous_reference import render_tunnel
+            pixels=render_tunnel(scene,triangles,raw,reference.ATLAS)
+        else:
+            pixels=reference.raster(raw,BACKGROUND,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
         rgb = np.stack(((pixels >> 11)*255//31, ((pixels >> 5) & 63)*255//63,
                         (pixels & 31)*255//31), axis=-1).astype('uint8')
         return Image.fromarray(rgb).resize((640, 480), Image.Resampling.NEAREST)
@@ -194,7 +226,10 @@ class Frame:
 
 def prepare_frame(tunnel, seconds, base=None, generation=None):
     started = time.perf_counter(); cpu = time.process_time()
-    triangles = tunnel.triangles(seconds)
+    if tunnel.homogeneous:
+        triangles,near_faces=tunnel.triangles(seconds,return_faces=True)
+    else:
+        triangles=tunnel.triangles(seconds);near_faces={}
     visible = len(triangles)
     # Crossing 64 slots would force a streamed keyframe. Empty descriptors
     # retain five bin words per band; their zero area adds no renderer work.
@@ -202,7 +237,47 @@ def prepare_frame(tunnel, seconds, base=None, generation=None):
     if tunnel.segments == 4:
         triangles.extend(Triangle((empty, empty, empty), texture=None, color=0,
                                   cache_key=('tunnel-empty', i)) for i in range(max(0, 65-visible)))
-    scene = prepare_scene(triangles, BACKGROUND, fog=tunnel.fog)
+    removed=0
+    def build_records(quantized,scale):
+        nonlocal removed
+        from homogeneous import encode_geometry,source_planes,copy_planes
+        counts=Counter(tuple(t.cache_key[1:4]) for t in triangles if t.cache_key[0]=='tunnel')
+        groups={}
+        for triangle,packed in zip(triangles,quantized):
+            if triangle.cache_key[0]=='tunnel':
+                groups.setdefault(tuple(triangle.cache_key[1:4]),[]).append(packed)
+        records=[];keys=[];handled=set();failed=set();empty_record=None;planes={}
+        for triangle,packed in zip(triangles,quantized):
+            if triangle.cache_key[0]!='tunnel':
+                descriptor=prepare_record(packed);empty_record=descriptor
+                records.append(descriptor);keys.append(triangle.cache_key);continue
+            key=tuple(triangle.cache_key[1:4])
+            if key in handled:continue
+            descriptor=prepare_record(packed)
+            if key in near_faces and key not in planes and key not in failed:
+                try:planes[key]=source_planes(near_faces[key],descriptor,scale)
+                except (ValueError,OverflowError,ZeroDivisionError):failed.add(key)
+            if key in planes:
+                descriptor=copy_planes(descriptor,planes[key])
+            if (key in planes and counts[key]>1 and
+                    min(p[2] for p in near_faces[key])<NEAR<=max(p[2] for p in near_faces[key])):
+                try:
+                    candidate=encode_geometry(near_faces[key],descriptor,groups[key])
+                except (ValueError,OverflowError,ZeroDivisionError):
+                    pass
+                else:
+                    records.append(candidate);keys.append(('homogeneous',)+key);handled.add(key)
+                    removed+=counts[key]-1;continue
+            records.append(descriptor);keys.append(triangle.cache_key)
+        if removed and tunnel.segments==4:
+            if empty_record is None:
+                empty_record=prepare_scene([Triangle((empty,empty,empty),texture=None,color=0)]).records[0]
+            while len(records)<65:
+                keys.append(('homogeneous-empty',len(records)));records.append(empty_record)
+        return tuple(records),tuple(keys),FEATURE_HOMOGENEOUS if removed else 0
+    scene=prepare_scene(triangles,BACKGROUND,fog=tunnel.fog,
+                        _record_builder=build_records if near_faces else None)
+    visible-=removed
     transfer = None if generation is None else prepare_transfer(scene, base, generation)
     return Frame(scene, seconds, (time.perf_counter()-started)*1000,
                  (time.process_time()-cpu)*1000, transfer, visible)
@@ -247,7 +322,8 @@ def benchmark(tunnel, fps=60):
                   mean_steady_bytes=statistics.mean(sizes[1:]), max_steady_bytes=max(sizes[1:]),
                   keyframe_bytes=sizes[0], worst_estimated_clocks=max(costs)[0],
                   worst_seconds=max(costs)[1], speed=tunnel.speed, segments=tunnel.segments, sample_fps=fps,
-                  excludes='USB and FPGA ACK scheduling; budget is an estimate, not RTL timing')
+                  homogeneous=tunnel.homogeneous,
+                  excludes='USB and FPGA ACK scheduling; budget estimates clipped triangles, not homogeneous descriptors or RTL timing')
     out = Path('build/tunnel'); out.mkdir(parents=True, exist_ok=True)
     # Keep dense/adaptive-cadence runs separate from the documented default.
     name = 'benchmark.json' if tunnel.segments == CELLS and fps == 60 else f'benchmark-{tunnel.segments}-{fps:g}fps.json'
@@ -258,7 +334,7 @@ def benchmark(tunnel, fps=60):
     print(f'Steady stream: mean {statistics.mean(sizes[1:]):.0f} B; max {max(sizes[1:])} B; '
           f'mean wire {statistics.mean(sizes[1:])/300:.2f} ms at 3 Mbaud; keyframe {sizes[0]} B')
     print(f'Estimated peak {max(costs)[0]} clocks at {max(costs)[1]:.3f}s; '
-          'excludes USB and actual FPGA/VBlank scheduling.')
+          'clipped-triangle estimate; excludes USB and actual FPGA/VBlank scheduling.')
 
 
 def main(argv=None):
@@ -270,6 +346,10 @@ def main(argv=None):
     p.add_argument('--speed', type=float, default=SPEED, help='forward speed in world units/second')
     p.add_argument('--segments', type=int, choices=(3, 4), default=CELLS,
                    help='3: faster mesh (default); 4: denser mesh, requires 80 slots')
+    p.add_argument('--guard-band', action=argparse.BooleanOptionalAction, default=True,
+                   help='keep safely representable off-screen triangles intact (default)')
+    p.add_argument('--homogeneous', action=argparse.BooleanOptionalAction, default=False,
+                   help='experiment with homogeneous edges (may cause texture or lighting shimmer)')
     p.add_argument('--fog', action=argparse.BooleanOptionalAction, default=True,
                    help='enable distance fog (default); use --no-fog to disable')
     p.add_argument('--profile', action='store_true')
@@ -280,19 +360,23 @@ def main(argv=None):
     if not math.isfinite(args.fps) or args.fps <= 0 or args.baud <= 0 or \
        not math.isfinite(args.duration) or args.duration < 0 or not math.isfinite(args.seconds):
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
-    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog)
+    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous)
     except ValueError as error: p.error(str(error))
     if args.preview:
         tunnel.preview(args.preview, args.seconds); print(f'Wrote {args.preview}'); return
     if args.benchmark: benchmark(tunnel, args.fps); return
     with Client(args.port, args.baud, transport=args.transport) as client:
+        if tunnel.homogeneous and (client.transport_name!='stream' or not client.get_features()&FEATURE_HOMOGENEOUS):
+            tunnel.homogeneous=False
+            print('Homogeneous edges unavailable; using clipped triangles.')
         first = prepare_frame(tunnel, args.seconds)
         required = 80 if tunnel.segments == 4 else 64
         if client.primitive_limit < required:
             raise RuntimeError(f'Tunnel clipping requires a {required}-primitive bitstream; rebuild/program the FPGA')
         if client.get_features() & first.scene.features != first.scene.features:
             raise RuntimeError('Tunnel requires atlas wrapping and Gouraud lighting; update the FPGA bitstream')
-        print('Connected:', client.capabilities, 'transport:', client.transport_name)
+        print('Connected:', client.capabilities, 'transport:', client.transport_name,
+              'homogeneous edges:', 'on' if tunnel.homogeneous else 'off')
         if args.profile:
             port = getattr(getattr(client, 'serial', None), 'port', args.port)
             latency = usb_latency_timer(port)

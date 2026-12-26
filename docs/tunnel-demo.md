@@ -8,7 +8,7 @@ The camera flies forward through an irregular eight-sided tunnel, following
 gentle bends with a little banking and drift. Rock vertices and UV coordinates
 stay fixed in world space; sections pass behind the camera and new sections
 appear beyond the black fog. A camera-mounted headlamp supplies ambient and
-diffuse Gouraud lighting. The FPGA applies fog per pixel using interpolated inverse depth, beginning at camera depth 5 and reaching black at depth 12, and retains ordered dithering. The demo requires the fog-capable bitstream and streaming transport.
+diffuse Gouraud lighting. The FPGA applies fog per pixel using interpolated inverse depth, beginning at camera depth 8 and reaching black at depth 12, and retains ordered dithering. The demo requires the fog-capable bitstream and streaming transport.
 
 A deterministic procedural rock texture uses a repeating 128×128 region of
 the existing 128×160 indexed atlas. Periodic texture warping, irregular stone
@@ -38,8 +38,26 @@ python3 tools/tunnel_demo.py --preview build/tunnel/flythrough.gif
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --speed 4 --duration 20 --profile
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --segments 4 --profile
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --no-fog
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --no-guard-band
+python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --homogeneous
 python3 tools/tunnel_demo.py --benchmark
 ```
+
+With `--homogeneous`, when streamed firmware advertises homogeneous edges, the tunnel tries to keep
+eligible near-plane-crossing faces in one descriptor. The host checks clipping,
+fixed-point coefficient and attribute ranges, falling back to clipped triangles
+if a face cannot be represented safely. Texture, depth and lighting planes
+come from the original face and are shared with its clipped fallback, reducing
+visible jumps as the representation changes. Homogeneous edges conservatively
+cover the quantized clipped triangles to avoid gaps at shared edges. This path remains opt-in pending
+hardware verification. Older firmware and legacy transport use clipped
+triangles. Previews and offline benchmarks use the selected path.
+
+The host keeps eligible viewport-crossing triangles intact, using the existing
+renderer to limit spans to the screen. It falls back to clipping when the
+fixed-point descriptor cannot safely represent a triangle. Near-plane clipping
+is still performed. Use `--no-guard-band` to compare the original clipping
+path; this also works with previews and benchmarks.
 
 `--no-fog` disables distance fog for the live demo, previews and benchmarks;
 `--fog` restores it. Without fog, the far end of each generated tunnel section
@@ -54,6 +72,8 @@ seconds at 12 FPS; other preview formats save one image. Previews use the indepe
 ```sh
 make tunnel-host
 make tunnel
+make guard-band
+make homogeneous
 ```
 
 Host tests cover 720 consecutive frames, valid clipped attributes and winding,

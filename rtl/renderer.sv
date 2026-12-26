@@ -9,7 +9,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     input wire [15:0] texture_address,
     input wire [15:0] texture_data,
     input wire [15:0] background,
-    input wire fog_enabled,fog_write,fog_bank,
+    input wire fog_enabled,fog_write,fog_bank,homogeneous_enabled,
     input wire [3:0] fog_shift,
     input wire [5:0] fog_address,
     input wire [7:0] fog_data,
@@ -186,7 +186,10 @@ module renderer #(parameter BUDGET_ONLY=0) (
     // Validated Y origins/edge deltas lie in [-7680,15360].
     reg signed [14:0] pref_vertex_y1,pref_vertex_y2;
     reg [2:0] pref_below_vertex,below_vertex;
-    wire [2:0] crossing_edge={below_vertex[2]^below_vertex[0],
+    // Experiment only: 480 is outside the normal first-edge line range.
+    reg homogeneous_mode;
+    wire [2:0] crossing_edge=homogeneous_mode ? {ax[2]!=0, ax[1]!=0, ax[0]!=0} :
+                             {below_vertex[2]^below_vertex[0],
                               below_vertex[1]^below_vertex[2],
                               below_vertex[0]^below_vertex[1]};
     // These words arrive well before the last coefficient. Resolve crossing
@@ -471,6 +474,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     state[2]: begin
                         state<=ST_2;
                         if(take_descriptor) begin
+                            homogeneous_mode<=homogeneous_enabled && {prefetched[19][31:28],prefetched[18][31:27]}==9'd480;
                             ox<={2'd0,prefetched[1][13:0]}; oy<={3'd0,prefetched[1][28:16]};
                             gouraud<=prefetched[17][0]!=prefetched[17][1];
                             vertex_color<=prefetched[1][31] && prefetched[17][1:0]==2;

@@ -100,22 +100,30 @@ module fragments #(parameter DITHER=1) (
     (* ram_style="distributed" *) reg [7:0] fog_lut[0:127] /* synthesis syn_ramstyle="distributed_ram" */;
     // Four fractional depth bits and an independent 4x4 Bayer pattern
     // spatially distribute rounding between adjacent fog-table entries.
-    wire [21:0] fog_scaled={sample_q,4'b0} >> fog_shift;
-    wire [3:0] fog_rank={x[0]^y_low[0],x[0],x[1]^y_low[1],x[1]};
-    wire [4:0] fog_fraction={1'b0,fog_scaled[3:0]}+{1'b0,fog_rank};
+    // Split the variable shift across two cycles and retain one sample/cycle.
+    reg [21:0] fog_partial;
+    reg [1:0] fog_high_shift;
+    reg [3:0] fog_rank_reg;
+    wire [21:0] fog_scaled=fog_partial >> {fog_high_shift,2'b00};
+    wire [4:0] fog_fraction={1'b0,fog_scaled[3:0]}+{1'b0,fog_rank_reg};
     wire [6:0] fog_rounded={1'b0,fog_scaled[9:4]}+fog_fraction[4];
     wire [5:0] fog_index=(|fog_scaled[21:10] || fog_rounded[6]) ? 6'd63 : fog_rounded[5:0];
     reg [5:0] fog_index_reg;
-    reg [7:0] fog_lookup,fog_gain0,fog_gain;
-    reg [23:0] fog_color0,fog_in_color,fog_color;
+    reg [7:0] fog_lookup,fog_gain_pre,fog_gain0,fog_gain;
+    reg [23:0] fog_color_pre,fog_color0,fog_in_color,fog_color;
     reg [15:0] fog_product;
     always @(posedge clk) begin
         if(fog_write) fog_lut[{fog_bank,fog_address}]<=fog_data;
+        fog_partial<={sample_q,4'b0} >> fog_shift[1:0];
+        fog_high_shift<=fog_shift[3:2];
+        fog_rank_reg<={x[0]^y_low[0],x[0],x[1]^y_low[1],x[1]};
         fog_index_reg<=fog_index;
         fog_lookup<=fog_enabled ? fog_lut[{!fog_bank,fog_index_reg}] : 8'd128;
-        fog_gain0<=vertex_color ? 8'd128 : (gouraud ? pixel_light : light_gain);
+        fog_gain_pre<=vertex_color ? 8'd128 : (gouraud ? pixel_light : light_gain);
+        fog_gain0<=fog_gain_pre;
         fog_gain<=fog_gain0;
-        fog_color0<={vertex_r,vertex_g,pixel_blue};
+        fog_color_pre<={vertex_r,vertex_g,pixel_blue};
+        fog_color0<=fog_color_pre;
         fog_in_color<=fog_color0;
         fog_product<=fog_gain*fog_lookup;
         fog_color<=fog_in_color;
@@ -132,7 +140,7 @@ module fragments #(parameter DITHER=1) (
     // Keying uses undithered RGB565, preserving both old colour and depth
     // semantics even when a tiny positive fraction rounds up after dithering.
     wire keyed_zero=vertex_color ? {delayed[31:27],delayed[23:18],delayed[15:11]}==0 : color10==0;
-    wire [3:0] light_read=light_pointer-4'd7;
+    wire [3:0] light_read=light_pointer-4'd6;
     always @(posedge clk) begin
         if(reset) light_pointer<=0;
         else light_pointer<=light_pointer+1'b1;

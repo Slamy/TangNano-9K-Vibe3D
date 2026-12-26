@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 from atlas import decode
 from frame_codec import bins_image, decode_transfer, transfer_payload
 from tunnel_demo import Tunnel, SPACING, SPEED, NEAR, prepare_frame, init_worker, worker_frame, main
-from vibe3d import RENDER_WIDTH, pack_triangles
+from vibe3d import RENDER_WIDTH, Vertex, Triangle, Client, FEATURE_HOMOGENEOUS, pack_triangles, prepare_scene, guard_band_order
 from demo_timing import usb_latency_timer
 
 
@@ -37,18 +37,21 @@ class TunnelTests(unittest.TestCase):
         model = Tunnel(); base = None; seen = []; sizes = []
         for i in range(720):
             triangles = model.triangles(i/60)
-            self.assertLessEqual(len(triangles), 64); self.assertGreater(len(triangles), 40)
+            self.assertLessEqual(len(triangles), 64); self.assertGreater(len(triangles), 0)
             keys = [t.cache_key for t in triangles]; self.assertEqual(len(keys), len(set(keys)))
             for triangle in triangles:
                 self.assertTrue(triangle.gouraud); self.assertEqual(triangle.wrap, (0, 0, 128, 128))
                 a, b, c = triangle.vertices
                 self.assertGreater((b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y), 0)
+                if triangle.guard_band:
+                    self.assertEqual(guard_band_order(triangle.vertices), triangle.vertices)
                 for v in triangle.vertices:
-                    self.assertTrue(0 <= v.x <= RENDER_WIDTH and 0 <= v.y <= 480)
+                    if not triangle.guard_band:
+                        self.assertTrue(0 <= v.x <= RENDER_WIDTH and 0 <= v.y <= 480)
                     self.assertTrue(0 < v.inv_z <= 1/NEAR+1e-8 and 0 <= v.light <= 1)
             frame = prepare_frame(model, i/60, base, i)
             self.assertTrue(len(frame.scene.records) <= 64)
-            self.assertEqual(frame.visible_primitives, len(triangles))
+            self.assertLessEqual(frame.visible_primitives, len(triangles))
             self.assertEqual(frame.transfer.keyframe, i == 0)
             payload = transfer_payload(frame.transfer)
             self.assertEqual(decode_transfer(payload, base, i),
@@ -76,7 +79,7 @@ class TunnelTests(unittest.TestCase):
         import numpy as np
         import serial_fixtures as reference
         model = Tunnel(); reference.ATLAS = decode(*model.atlas())
-        t = SPACING/SPEED
+        t = model.spacing/SPEED
         scene_a=prepare_frame(model,t-.00001).scene
         a = reference.raster(pack_triangles(model.triangles(t-.00001)),fog_table=scene_a.fog_table,fog_shift=scene_a.fog_shift)
         scene_b=prepare_frame(model,t+.00001).scene
@@ -86,6 +89,36 @@ class TunnelTests(unittest.TestCase):
         indices, palette = model.atlas()
         self.assertEqual((len(indices), len(palette)), (20480, 512))
         self.assertGreater(len(set(palette[i:i+2] for i in range(0, 512, 2))), 32)
+
+    def test_homogeneous_requires_negotiated_stream_and_falls_back(self):
+        enabled=prepare_frame(Tunnel(segments=4,fog=False,homogeneous=True),0,generation=0)
+        ordinary=prepare_frame(Tunnel(segments=4,fog=False,homogeneous=False),0,generation=0)
+        self.assertTrue(enabled.scene.features & FEATURE_HOMOGENEOUS)
+        self.assertFalse(ordinary.scene.features & FEATURE_HOMOGENEOUS)
+        self.assertLess(enabled.visible_primitives,ordinary.visible_primitives)
+        self.assertTrue(transfer_payload(enabled.transfer)[0]&4)
+        self.assertFalse(transfer_payload(ordinary.transfer)[0]&4)
+        self.assertEqual(decode_transfer(transfer_payload(enabled.transfer),None,0)[0],enabled.scene.records)
+        client=Client.__new__(Client);client.primitive_limit=80;client._features=32767;client.transport='stream'
+        with self.assertRaisesRegex(RuntimeError,'updated FPGA bitstream'):
+            client.present_prepared(enabled.scene)
+        client._features=65535;client.transport='legacy'
+        with self.assertRaisesRegex(RuntimeError,'require frame streaming'):
+            client.present_prepared(enabled.scene)
+
+    def test_guard_band_is_opt_in_and_rejects_unsafe_ranges(self):
+        vertices=(Vertex(-50,120,.2),Vertex(300,30,.2),Vertex(180,430,.2))
+        ordered=guard_band_order(vertices)
+        self.assertIsNotNone(ordered)
+        self.assertNotEqual(ordered[0],vertices[0])
+        with self.assertRaises(ValueError):
+            pack_triangles([Triangle(ordered,texture=None)])
+        scene=prepare_scene([Triangle(ordered,texture=None,guard_band=True)])
+        self.assertEqual(len(scene.records),1)
+        outside=(Vertex(-1000,120,.2),Vertex(300,30,.2),Vertex(180,430,.2))
+        self.assertIsNone(guard_band_order(outside))
+        with self.assertRaises(ValueError):
+            pack_triangles([Triangle(outside,texture=None,guard_band=True)])
 
     def test_no_fog_preserves_geometry_and_disables_stream_table(self):
         fogged, clear = Tunnel(), Tunnel(fog=False)
@@ -101,8 +134,9 @@ class TunnelTests(unittest.TestCase):
 
     def test_no_fog_option_reaches_preview(self):
         with patch.object(Tunnel, 'preview', autospec=True) as preview, contextlib.redirect_stdout(io.StringIO()):
-            main(['--no-fog', '--preview', 'unused.png'])
+            main(['--no-fog', '--no-guard-band', '--preview', 'unused.png'])
         self.assertIsNone(preview.call_args.args[0].fog)
+        self.assertFalse(preview.call_args.args[0].guard_band)
 
     def test_spawned_worker_matches_local(self):
         model = Tunnel(); base = prepare_frame(model, 1.8).scene
@@ -116,7 +150,7 @@ class TunnelTests(unittest.TestCase):
     def test_live_loop_recovers_prefetch_baseline(self):
         class Device:
             capabilities = {'baud': 3_000_000}; primitive_limit = 80; transport_name = 'stream'
-            def __init__(self): self.scene = None; self.generation = 0; self.bases = []
+            def __init__(self): self.scene = None; self.generation = 0; self.bases = []; self.feature_seen = []
             def __enter__(self): return self
             def __exit__(self, *args): pass
             def get_features(self): return 32767
@@ -126,7 +160,7 @@ class TunnelTests(unittest.TestCase):
             def stream_context(self): return self.scene, self.generation
             def present_prepared(self, scene, transfer):
                 if len(self.bases) == 3: raise KeyboardInterrupt
-                self.bases.append(transfer.base_generation)
+                self.bases.append(transfer.base_generation);self.feature_seen.append(scene.features)
                 decoded = decode_transfer(transfer_payload(transfer), self.scene, self.generation)
                 self_check = (scene.records, bins_image(scene))
                 if decoded[:2] != self_check: raise AssertionError('prefetch baseline')
@@ -143,6 +177,10 @@ class TunnelTests(unittest.TestCase):
         device.primitive_limit = 64
         with patch('tunnel_demo.Client', return_value=device), self.assertRaisesRegex(RuntimeError, '80-primitive'):
             main(['--segments', '4'])
+        capable=Device();capable.get_features=lambda:65535
+        with patch('tunnel_demo.Client',return_value=capable), contextlib.redirect_stdout(io.StringIO()):
+            main(['--profile','--homogeneous'])
+        self.assertTrue(any(features & FEATURE_HOMOGENEOUS for features in capable.feature_seen))
 
     def test_invalid_inputs(self):
         with self.assertRaises(ValueError): Tunnel(segments=5)

@@ -27,6 +27,7 @@ FEATURE_DITHER = 2048
 FEATURE_PRIMITIVES_80 = 4096
 FEATURE_PIXEL_FOG = 8192
 FEATURE_FOG_DITHER = 16384
+FEATURE_HOMOGENEOUS = 32768
 MAX_PRIMITIVES = 80
 NO_COST_PREDICTION = 65535
 FRAME_STREAM = 0x16
@@ -119,6 +120,7 @@ class Triangle:
     gouraud: bool = False
     wrap: tuple[int, int, int, int] | None = None
     cache_key: object = None
+    guard_band: bool = False
 
 
 @dataclass(frozen=True)
@@ -229,6 +231,38 @@ def _wrap_region(code):
     return (code&127,(code>>7)&255,1<<(7-((code>>15)&7)),1<<(7-((code>>18)&7)))
 
 
+def guard_band_order(points):
+    """Rotate a triangle into a safely encodable guard-band order, or return None.
+
+    This is deliberately conservative: one vertex must be on screen, edge
+    coefficients must satisfy the existing FPGA admission bounds, and every
+    visible edge estimate must fit its existing fixed-point fields.
+    """
+    if len(points)!=3: return None
+    try:
+        xy=[(round(v.x*16),round(v.y*16)) for v in points]
+    except (ValueError,OverflowError):
+        return None
+    if any(not (-32768<=x<=32767 and -32768<=y<=32767) for x,y in xy): return None
+    if max(x for x,y in xy)-min(x for x,y in xy)>RENDER_WIDTH*16: return None
+    if max(y for x,y in xy)-min(y for x,y in xy)>7680: return None
+    anchors=[i for i,(x,y) in enumerate(xy) if 0<=x<=RENDER_WIDTH*16 and 0<=y<=7680]
+    if not anchors: return None
+    for a,b in ((0,1),(1,2),(2,0)):
+        xa,ya=xy[a];xb,yb=xy[b]
+        A=ya-yb;B=xb-xa
+        inclusive=yb<ya or (yb==ya and xb>xa)
+        C=xa*yb-xb*ya-(not inclusive)
+        if abs(C)>134217728: return None
+        first=max(0,(min(ya,yb)+7)//16);last=min(479,(max(ya,yb)-8)//16)
+        if A and first<=last:
+            slope=(-B*(1<<EDGE_FRAC))//A if first<last else 0
+            origin=(-(B*(first*16+8)+C+A*8)*(1<<EDGE_FRAC))//(A*16)
+            if not (-(1<<26)<=slope<(1<<26) and -(1<<27)<=origin<(1<<27)): return None
+    i=anchors[0]
+    return tuple(points[(i+j)%3] for j in range(3))
+
+
 def pack_triangles(triangles: list[Triangle], *, return_scale=False):
     if len(triangles) > MAX_PRIMITIVES:
         raise ValueError('at most 80 triangles after clipping')
@@ -285,12 +319,15 @@ def pack_triangles(triangles: list[Triangle], *, return_scale=False):
                 a,b,c=triangle.vertices
                 if not (a.x==c.x and a.y==b.y and b.x>a.x and c.y>a.y and a.inv_z==b.inv_z==c.inv_z):
                     raise ValueError('rectangle needs top-left, top-right, bottom-left at constant depth')
+            if triangle.guard_band:
+                if triangle.rectangle or guard_band_order(triangle.vertices)!=triangle.vertices:
+                    raise ValueError('guard-band triangle is outside safe descriptor ranges or needs a visible first vertex')
             points = []
             if vertex_color: vertex_gains=[]
             for v,(u,w) in zip(triangle.vertices,uv_sets[triangle_index]):
                 x, y = round(v.x*16), round(v.y*16)
                 q = round(v.inv_z*scale)
-                if not (0 <= x <= RENDER_WIDTH*16 and 0 <= y <= 7680):
+                if not triangle.guard_band and not (0 <= x <= RENDER_WIDTH*16 and 0 <= y <= 7680):
                     raise ValueError('clip vertices to the viewport before submission')
                 if not 4 <= q <= 262143:
                     raise ValueError('scene depth/gradient range exceeds supported fixed-point precision')
@@ -385,8 +422,13 @@ def prepare_record(record: bytes) -> bytes:
     if solid and not vertex_color:
         if color>65535 or p[0][4] or any(v[3] or v[4] for v in p[1:]): raise ValueError('invalid solid color record')
         p=[(x,y,q,0,0) for x,y,q,u,v in p]
+    inside=all(0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 for x,y,q,u,v in p)
+    if not inside:
+        geometric=tuple(Vertex(x/16,y/16,1.) for x,y,q,u,v in p)
+        if guard_band_order(geometric)!=geometric or record[1]&2:
+            raise ValueError('invalid guard-band geometry')
     for x,y,q,u,v in p:
-        if not (0<=x<=RENDER_WIDTH*16 and 0<=y<=7680 and 4<=q<=262143 and 0<=u<=(262143 if wrapped or vertex_color else q) and 0<=v<=(262143 if wrapped or vertex_color else q)):
+        if not (4<=q<=262143 and 0<=u<=(262143 if wrapped or vertex_color else q) and 0<=v<=(262143 if wrapped or vertex_color else q)):
             raise ValueError('invalid quantized vertex')
     x,y=zip(*(v[:2] for v in p))
     dx1,dx2=x[1]-x[0],x[2]-x[0]
@@ -397,7 +439,7 @@ def prepare_record(record: bytes) -> bytes:
         raise ValueError('invalid rectangle')
     if rectangle and gouraud: raise ValueError('Gouraud rectangles are unsupported')
     words=[0]*24
-    words[0]=(min(y)&65535)|(((max(y)-1)&65535)<<16)
+    words[0]=(max(0,min(y))&65535)|((min(7680,max(y)-1)&65535)<<16)
     words[1]=(x[0]&65535)|((y[0]&65535)<<16)
     words[2:5]=p[0][2:5]
     left=(x[0]+7)//16; right=(x[1]-9)//16
@@ -413,8 +455,8 @@ def prepare_record(record: bytes) -> bytes:
         C=x[a]*y[b]-x[b]*y[a]-(not inclusive)
         words[5+2*edge]=(A&65535)|((B&65535)<<16)
         words[6+2*edge]=C
-        first=(min(y[a],y[b])+7)//16
-        last=(max(y[a],y[b])-8)//16
+        first=max(0,(min(y[a],y[b])+7)//16)
+        last=min(479,(max(y[a],y[b])-8)//16)
         if A and first<=last:
             # At the first edge scanline the intersection lies within the
             # viewport. A one-line edge does not need a representable slope.
@@ -491,12 +533,15 @@ class PreparedScene:
     fog_shift: int = 12
 
 
-def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | None = None) -> PreparedScene:
+def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | None = None, *, _record_builder=None) -> PreparedScene:
     """CPU-only work: safe to run on a worker while the serial owner waits."""
     started=time.perf_counter()
     if fog is not None and not isinstance(fog,Fog): raise ValueError('fog must be a Fog configuration')
     quantized,scale=pack_triangles(triangles,return_scale=True)
-    records=prepare_records(quantized)
+    if _record_builder is None:
+        records=prepare_records(quantized);keys=tuple(t.cache_key for t in triangles);extra_features=0
+    else:
+        records,keys,extra_features=_record_builder(quantized,scale)
     # Scale the table to the fog range, using as many of its 64 entries as
     # possible. Values above the table saturate to the fully visible entry.
     near_q=min(262144,scale/fog.near) if fog else 0
@@ -504,7 +549,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
     step=1<<fog_shift
     fog_table=None if fog is None else bytes(0 if i==0 else round(128*fog.visibility((i*step)/scale)) for i in range(64))
     struct.pack('<H',background)  # Reject bad backgrounds before any command.
-    features=FEATURE_PREPARED | FEATURE_ATLAS
+    features=FEATURE_PREPARED | FEATURE_ATLAS | extra_features
     if len(records)>64: features|=FEATURE_PRIMITIVES_80
     if fog is not None: features|=FEATURE_PIXEL_FOG | FEATURE_FOG_DITHER
     if any(t.color_key for t in triangles): features|=FEATURE_COLOR_KEY
@@ -514,7 +559,7 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
     if any(v.color is not None for t in triangles for v in t.vertices): features|=FEATURE_VERTEX_COLOR
     if any(t.wrap is not None for t in triangles): features|=FEATURE_WRAP
     bins=tuple(bin_packets(records))
-    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(t.cache_key for t in triangles),fog_table,fog_shift)
+    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(keys),fog_table,fog_shift)
 
 
 def initialize_serial_framing(port):
@@ -712,7 +757,8 @@ class Client:
         if scene.features and self.get_features() & scene.features != scene.features:
             raise RuntimeError('scene features require the updated FPGA bitstream; run make gowin and make program')
         if self.transport_name=='stream': return self._present_stream(scene,transfer)
-        if scene.fog_table is not None: raise RuntimeError('per-pixel fog requires frame streaming')
+        if scene.fog_table is not None or scene.features & FEATURE_HOMOGENEOUS:
+            raise RuntimeError('per-pixel fog and homogeneous edges require frame streaming')
         self._stream_scene=None; self._stream_generation=None
         profile=dict(transport='legacy',primitives=len(scene.records),pack_ms=scene.packing_ms)
         wire_bytes=0

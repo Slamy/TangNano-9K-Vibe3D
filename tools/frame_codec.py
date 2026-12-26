@@ -1,6 +1,7 @@
 """Lossless frame patches against immutable displayed descriptors (no serial I/O)."""
 from dataclasses import dataclass
 import struct
+from vibe3d import FEATURE_HOMOGENEOUS
 
 ZERO_RECORD=bytes(96)
 ZERO_BINS=bytes(480)
@@ -110,7 +111,7 @@ def transfer_payload(transfer):
         raise ValueError('fog table must contain 64 gains in 0..128')
     shift=getattr(s,'fog_shift',12)
     if table is not None and not 0<=shift<=12: raise ValueError('invalid fog shift')
-    flags=int(transfer.keyframe)|(2 if table is not None else 0)
+    flags=int(transfer.keyframe)|(2 if table is not None else 0)|(4 if getattr(s,'features',0)&FEATURE_HOMOGENEOUS else 0)
     return struct.pack('<BBHHH',flags,len(s.records),s.background,
                        0 if transfer.keyframe else transfer.base_generation,(transfer.base_generation+1)&65535)+(bytes([shift])+table if table is not None else b'')+transfer.body
 
@@ -118,7 +119,7 @@ def transfer_payload(transfer):
 def decode_transfer(payload, base, generation):
     if len(payload)<8: raise ValueError('short frame header')
     flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
-    if flags>3 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+    if flags>7 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
     keyframe=bool(flags&1)
     fogged=bool(flags&2)
     if (keyframe and bgen!=0) or (not keyframe and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')

@@ -183,7 +183,7 @@ int main(int argc,char** argv) {
             unsigned baud=unsigned(raw[14])|(unsigned(raw[15])<<8)|(unsigned(raw[16])<<16)|(unsigned(raw[17])<<24);
             require(baud==UART_BAUD,"HELLO baud does not match test transport");
         }
-        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==127,"wrong feature response");
+        if(raw[1]==0x83 && raw[6]==0) require(raw.size()==11 && raw[7]==255 && raw[8]==255,"wrong feature response");
         if((raw[1]==0x92 || raw[1]==0x96) && raw[6]==0)
             require(raw[9]==255 && raw[10]==255 && raw[11]==255 && raw[12]==255,"prediction must be marked unavailable");
         if(profile_commands && (request[1]==0x10 || request[1]==0x14 || request[1]==0x12 || request[1]==0x16)) {

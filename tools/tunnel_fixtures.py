@@ -6,7 +6,7 @@ from atlas import decode
 from frame_codec import transfer_payload
 from tunnel_demo import Tunnel, BACKGROUND, SPACING, SPEED, prepare_frame
 from vibe3d import (HELLO, GET_FEATURES, GET_STATUS, WRITE_TEXTURE, FRAME_STREAM,
-                    atlas_packets, encode_packet, pack_triangles)
+                    atlas_packets, encode_packet, pack_triangles, FEATURE_HOMOGENEOUS, Vertex, Triangle)
 import serial_fixtures as reference
 
 
@@ -34,9 +34,18 @@ def main():
         capture = '-'
         if name:
             capture = str(out/f'{name}.rgb565')
-            # Reference vertices contain actual geometry only. Empty layout
-            # padding must have no effect on scanout or depth.
-            reference.raster(pack_triangles(chosen.triangles(seconds)), BACKGROUND, fog_table=result.scene.fog_table,fog_shift=result.scene.fog_shift).astype('<u2').tofile(capture)
+            triangles=chosen.triangles(seconds)
+            if chosen.segments==4:
+                empty=Vertex(0,0,.001)
+                triangles.extend(Triangle((empty,empty,empty),texture=None,color=0,cache_key=('tunnel-empty',i))
+                                 for i in range(max(0,65-len(triangles))))
+            raw=pack_triangles(triangles)
+            if chosen.homogeneous:
+                from homogeneous_reference import render_tunnel
+                pixels=render_tunnel(result.scene,triangles,raw,reference.ATLAS)
+            else:
+                pixels=reference.raster(raw,BACKGROUND,fog_table=result.scene.fog_table,fog_shift=result.scene.fog_shift)
+            pixels.astype('<u2').tofile(capture)
         command(FRAME_STREAM, transfer_payload(result.transfer), capture, tag); base = result.scene
     windows = (11.25,) if args.peak_only else (0., model.spacing/model.speed, 4.3, 15.7)
     if args.segments == 4 and not args.peak_only:

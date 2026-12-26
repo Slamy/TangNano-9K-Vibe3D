@@ -59,6 +59,9 @@ host: | build
 	$(PYTHON) sim/test_vertex_colors.py > build/vertex_colors_host_test.log 2>&1
 	$(PYTHON) sim/test_terrain.py > build/terrain_host_test.log 2>&1
 	$(PYTHON) sim/test_tunnel.py > build/tunnel_host_test.log 2>&1
+	$(PYTHON) sim/test_homogeneous_probe.py > build/homogeneous_probe_test.log 2>&1
+	$(PYTHON) sim/test_homogeneous_rtl_trial.py > build/homogeneous_rtl_trial_test.log 2>&1
+	$(PYTHON) sim/test_homogeneous_production.py > build/homogeneous_production_test.log 2>&1
 	$(PYTHON) sim/test_fog.py > build/fog_test.log 2>&1
 	$(PYTHON) sim/test_startup_probe.py > build/startup_probe_test.log 2>&1
 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
@@ -81,7 +84,7 @@ gowin: $(ASSETS)
 	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
 program:
 	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
-test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit dither-unit depth-ram capacity cutoff lint
+test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit dither-unit depth-ram capacity cutoff guard-band homogeneous lint
 clean:
 	rm -rf build impl
 
@@ -181,16 +184,19 @@ native-capacity: build/ram_serial_obj/Vserial_harness build/primitive80/scene.co
 .PHONY: tunnel tunnel-host
 tunnel-host: | build
 	$(PYTHON) sim/test_tunnel.py > build/tunnel_host_test.log 2>&1
-build/tunnel/final/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/demo_timing.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+	$(PYTHON) sim/test_homogeneous_probe.py > build/homogeneous_probe_test.log 2>&1
+	$(PYTHON) sim/test_homogeneous_rtl_trial.py > build/homogeneous_rtl_trial_test.log 2>&1
+	$(PYTHON) sim/test_homogeneous_production.py > build/homogeneous_production_test.log 2>&1
+build/tunnel/final/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/demo_timing.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
 	$(PYTHON) tools/tunnel_fixtures.py
-build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
 	$(PYTHON) tools/tunnel_fixtures.py --peak-only
 tunnel: tunnel-host build/tunnel/final/scene.commands build/tunnel/peak/scene.commands build/serial_obj/Vserial_harness
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/tunnel/final/scene.commands --profile --max-cycles=1800; done | tee build/tunnel/final/rtl-test.log
 	build/serial_obj/Vserial_harness 7 build/tunnel/peak/scene.commands --profile --max-cycles=1800 | tee build/tunnel/peak/rtl-test.log
 
 .PHONY: tunnel-dense
-build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
 	$(PYTHON) tools/tunnel_fixtures.py --segments 4
 tunnel-dense: tunnel-host build/tunnel/dense/scene.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 7 build/tunnel/dense/scene.commands --profile --max-cycles=1800 | tee build/tunnel/dense/rtl-test.log
@@ -204,3 +210,13 @@ uart4m-unit: build/uart4m_obj/Vuart4m
 .PHONY: gowin-4m
 gowin-4m: $(ASSETS)
 	GOWIN_HOME="$(GOWIN_HOME)" $(PYTHON) tools/build_uart4m.py
+
+.PHONY: guard-band
+guard-band: build/serial_obj/Vserial_harness
+	$(PYTHON) tools/guard_fixtures.py
+	build/serial_obj/Vserial_harness 7 build/guard/scene.commands --max-cycles=1980 | tee build/guard/rtl-test.log
+
+.PHONY: homogeneous
+homogeneous: build/serial_obj/Vserial_harness
+	$(PYTHON) tools/homogeneous_live_fixtures.py
+	build/serial_obj/Vserial_harness 7 build/homogeneous-production/live.commands --profile --max-cycles=1980 | tee build/homogeneous-production/live-test.log
