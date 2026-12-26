@@ -10,7 +10,9 @@ def clip_polygon(points, distance):
         d = distance(point)
         if (dp >= 0) != (d >= 0):
             t = dp / (dp - d)
-            result.append(tuple(a + t * (b - a) for a, b in zip(previous, point)))
+            result.append(
+                tuple(a + t * (b - a) for a, b in zip(previous, point))
+            )
         if d >= 0:
             result.append(point)
         previous, dp = point, d
