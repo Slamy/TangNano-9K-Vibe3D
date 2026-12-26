@@ -10,6 +10,7 @@ import statistics
 import time
 
 from demo_timing import uses_ack_pacing
+from display_aspect import add_aspect_argument, horizontal_factor, preview_width
 from frame_codec import prepare_transfer, transfer_payload
 from vibe3d import (BAUD, RENDER_WIDTH, FEATURE_STREAM, FEATURE_VERTEX_COLOR, FEATURE_PREPARED, FEATURE_ATLAS,
                     FEATURE_MATERIAL, FEATURE_GOURAUD, FEATURE_PRIMITIVES_80,
@@ -27,8 +28,8 @@ def rgb565(hue):
 
 
 class RotatingTriangles:
-    def __init__(self, config=GPU_80):
-        self.config=gpu_config(config)
+    def __init__(self, config=GPU_80, aspect="4:3"):
+        self.config=gpu_config(config);self.aspect=aspect;self.x_factor=horizontal_factor(aspect)
 
     def triangles(self, seconds):
         if not math.isfinite(seconds):
@@ -47,7 +48,7 @@ class RotatingTriangles:
             vertices = []
             for corner in range(3):
                 theta = angle + corner*2*math.pi/3
-                x = (cx + radius*math.cos(theta))*RENDER_WIDTH/640
+                x = (cx + self.x_factor*radius*math.cos(theta))*RENDER_WIDTH/640
                 y = cy + radius*math.sin(theta)
                 color = rgb565(i/self.config.capacity + corner/3)
                 vertices.append(Vertex(x, y, .125, color=color))
@@ -64,22 +65,22 @@ class RotatingTriangles:
                         (pixels & 31)*255//31), axis=-1).astype('uint8')
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        Image.fromarray(rgb).resize((640, 480), Image.Resampling.NEAREST).save(path)
+        Image.fromarray(rgb).resize((preview_width(self.aspect), 480), Image.Resampling.NEAREST).save(path)
 
 
-def prepare_frame(seconds, base=None, generation=None, config=GPU_80):
+def prepare_frame(seconds, base=None, generation=None, config=GPU_80, aspect="4:3"):
     started = time.perf_counter()
     cpu = time.process_time()
-    scene = prepare_scene(RotatingTriangles(config).triangles(seconds), BACKGROUND,config=config)
+    scene = prepare_scene(RotatingTriangles(config,aspect).triangles(seconds), BACKGROUND,config=config)
     transfer = None if generation is None else prepare_transfer(scene, base, generation)
     return scene, transfer, (time.perf_counter()-started)*1000, (time.process_time()-cpu)*1000
 
 
-def benchmark(config=GPU_80):
+def benchmark(config=GPU_80,aspect="4:3"):
     base = None
     times, sizes = [], []
     for i in range(720):
-        scene, transfer, elapsed, _ = prepare_frame(i/60, base, i, config)
+        scene, transfer, elapsed, _ = prepare_frame(i/60, base, i, config, aspect)
         sizes.append(len(encode_packet(FRAME_STREAM, i, transfer_payload(transfer)))+1)
         times.append(elapsed)
         base = scene
@@ -123,6 +124,7 @@ def print_profile(samples):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_aspect_argument(parser)
     parser.add_argument('--port')
     parser.add_argument('--baud', type=int, default=BAUD)
     parser.add_argument('--fps', type=float, default=60)
@@ -139,11 +141,11 @@ def main(argv=None):
     if args.preview and args.benchmark:
         parser.error('--preview and --benchmark cannot be combined')
     if args.preview:
-        RotatingTriangles(gpu_config(args.gpu_config or 80)).preview(args.preview, args.seconds)
+        RotatingTriangles(gpu_config(args.gpu_config or 80),args.aspect).preview(args.preview, args.seconds)
         print(f'Wrote {args.preview}')
         return
     if args.benchmark:
-        benchmark(gpu_config(args.gpu_config or 80))
+        benchmark(gpu_config(args.gpu_config or 80),args.aspect)
         return
     with Client(args.port, args.baud) as client:
         transport = check_capabilities(client)
@@ -163,10 +165,10 @@ def main(argv=None):
                     base, generation = client.stream_context()
                     expected = (generation+1) & 65535
                     if pending is None:
-                        pending = worker.submit(prepare_frame, tick-start+args.seconds, base, generation, config)
+                        pending = worker.submit(prepare_frame, tick-start+args.seconds, base, generation, config, args.aspect)
                     scene, transfer, elapsed, cpu = pending.result()
                     pending = worker.submit(prepare_frame, time.monotonic()-start+period+args.seconds,
-                                            scene, expected, config)
+                                            scene, expected, config, args.aspect)
                     wait_ms = (time.perf_counter()-waiting)*1000
                     result = client.present_prepared(scene, transfer)
                     if result['generation'] != expected:

@@ -279,3 +279,9 @@ shadow: gpu-harness
 	$(PYTHON) tools/shadow_fixtures.py --gpu-config $(GPU_CONFIG)
 	build/gpu-$(GPU_CONFIG)/width-640/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-640/shadow/scene.commands --profile --max-cycles=1960
 
+.PHONY: aspect
+aspect: gpu-harness
+	$(PYTHON) sim/test_display_aspect.py
+	$(PYTHON) tools/aspect_fixtures.py --gpu-config $(GPU_CONFIG)
+	build/gpu-$(GPU_CONFIG)/width-640/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-640/aspect/scene.commands --profile --max-cycles=1960
+

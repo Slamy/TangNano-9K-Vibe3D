@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 from demo_timing import uses_ack_pacing
+from display_aspect import add_aspect_argument, horizontal_factor, preview_width
 from frame_codec import prepare_transfer
 from serial_demo import clip_polygon
 from triangles_demo import print_profile
@@ -69,13 +70,13 @@ def object_vertices(seconds,index):
 
 
 class ShadowScene:
-    def __init__(self,config=GPU_80): self.config=gpu_config(config)
+    def __init__(self,config=GPU_80,aspect="4:3"):
+        self.config=gpu_config(config);self.aspect=aspect;self.x_factor=horizontal_factor(aspect)
 
-    @staticmethod
-    def vertex(point):
+    def vertex(self,point):
         relative=np.asarray(point)-CAMERA_TARGET
         depth=np.linalg.norm(CAMERA-CAMERA_TARGET)-relative@CAMERA_TOWARD
-        return Vertex((320+540*relative[0]/depth)*RENDER_WIDTH/640,240-540*(relative@CAMERA_UP)/depth,1/depth)
+        return Vertex((320+540*self.x_factor*relative[0]/depth)*RENDER_WIDTH/640,240-540*(relative@CAMERA_UP)/depth,1/depth)
 
     def triangles(self,seconds):
         if not math.isfinite(seconds): raise ValueError('seconds must be finite')
@@ -121,12 +122,12 @@ class ShadowScene:
         pixels=raster(pack_triangles(self.triangles(seconds),config=self.config),BACKGROUND)
         rgb=np.stack(((pixels>>11)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=-1).astype('uint8')
         path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-        Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
+        Image.fromarray(rgb).resize((preview_width(self.aspect),480),Image.Resampling.NEAREST).save(path)
 
 
-def prepare_frame(seconds,base=None,generation=None,config=GPU_80):
+def prepare_frame(seconds,base=None,generation=None,config=GPU_80,aspect="4:3"):
     start=time.perf_counter();cpu=time.process_time()
-    model=ShadowScene(config)
+    model=ShadowScene(config,aspect)
     scene=prepare_scene(model.triangles(seconds),BACKGROUND,config=model.config)
     transfer=None if generation is None else prepare_transfer(scene,base,generation)
     return scene,transfer,(time.perf_counter()-start)*1000,(time.process_time()-cpu)*1000
@@ -134,6 +135,7 @@ def prepare_frame(seconds,base=None,generation=None,config=GPU_80):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
+    add_aspect_argument(p)
     p.add_argument('--port');p.add_argument('--baud',type=int,default=BAUD)
     p.add_argument('--fps',type=float,default=60);p.add_argument('--duration',type=float,default=0)
     p.add_argument('--seconds',type=float,default=0);p.add_argument('--profile',action='store_true')
@@ -142,12 +144,12 @@ def main(argv=None):
     if args.baud<=0 or not math.isfinite(args.fps) or args.fps<=0 or not math.isfinite(args.duration) or args.duration<0 or not math.isfinite(args.seconds):
         p.error('require positive baud/fps, finite seconds and finite duration >= 0')
     if args.preview:
-        ShadowScene(gpu_config(args.gpu_config or 80)).preview(args.preview,args.seconds)
+        ShadowScene(gpu_config(args.gpu_config or 80),args.aspect).preview(args.preview,args.seconds)
         print(f'Wrote {args.preview}');return
     with Client(args.port,args.baud) as client:
         config=client.config
         if args.gpu_config and gpu_config(args.gpu_config)!=config: raise ValueError('GPU preset does not match FPGA')
-        first=prepare_frame(args.seconds,config=config)[0]
+        first=prepare_frame(args.seconds,config=config,aspect=args.aspect)[0]
         if client.get_features()&first.features!=first.features: raise RuntimeError('FPGA lacks features required by this demo')
         print('Connected:',client.capabilities,'GPU preset:',config.capacity,'transport:',client.transport_name)
         initial=client.status();start=last=time.monotonic();frames=0;pending=None;samples=[];period=1/args.fps
@@ -156,9 +158,9 @@ def main(argv=None):
                 while not args.duration or time.monotonic()-start<args.duration:
                     tick=time.monotonic();waiting=time.perf_counter()
                     base,generation=client.stream_context();expected=(generation+1)&65535
-                    if pending is None: pending=worker.submit(prepare_frame,tick-start+args.seconds,base,generation,config)
+                    if pending is None: pending=worker.submit(prepare_frame,tick-start+args.seconds,base,generation,config,args.aspect)
                     scene,transfer,elapsed,cpu=pending.result()
-                    pending=worker.submit(prepare_frame,time.monotonic()-start+period+args.seconds,scene,expected,config)
+                    pending=worker.submit(prepare_frame,time.monotonic()-start+period+args.seconds,scene,expected,config,args.aspect)
                     wait_ms=(time.perf_counter()-waiting)*1000
                     result=client.present_prepared(scene,transfer)
                     if result['generation']!=expected: pending.cancel();pending=None

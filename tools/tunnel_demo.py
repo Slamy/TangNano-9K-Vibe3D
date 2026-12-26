@@ -12,6 +12,7 @@ import statistics
 import time
 
 from demo_timing import uses_ack_pacing, usb_latency_timer
+from display_aspect import add_aspect_argument, horizontal_factor, preview_width
 from frame_codec import prepare_transfer, transfer_payload
 from serial_demo import clip_polygon
 from vibe3d import (BAUD, RENDER_WIDTH, Client, Fog, PreparedScene,
@@ -59,11 +60,12 @@ def parse_background(value):
 
 
 class Tunnel:
-    def __init__(self, speed=SPEED, segments=CELLS, fog=True, guard_band=True, homogeneous=False, solid=False, gouraud=True, background=BACKGROUND, config=GPU_80):
+    def __init__(self, speed=SPEED, segments=CELLS, fog=True, guard_band=True, homogeneous=False, solid=False, gouraud=True, background=BACKGROUND, config=GPU_80, aspect="4:3"):
         if not math.isfinite(speed) or not 0 < speed <= 20:
             raise ValueError('speed must be finite in (0,20]')
         if segments not in (3, 4): raise ValueError('segments must be 3 or 4')
         if not isinstance(background,int) or not 0<=background<=65535: raise ValueError('background must be RGB565')
+        self.aspect=aspect; self.x_factor=horizontal_factor(aspect)
         self.config = gpu_config(config)
         self.speed = speed
         self.segments = segments
@@ -125,9 +127,9 @@ class Tunnel:
                     # Keep one interpolation model throughout a face's
                     # lifetime, including before it reaches the near plane.
                     if return_faces and max(p[2] for p in face)>=NEAR:
-                        near_faces[(first+k,j,half)]=face
+                        near_faces[(first+k,j,half)]=tuple((p[0]*self.x_factor,*p[1:]) for p in face)
                     polygon = clip_polygon(face, lambda p: p[2]-NEAR)
-                    polygon = [(RENDER_WIDTH/2+320*RENDER_WIDTH/640*x/z, 240-320*y/z,
+                    polygon = [(RENDER_WIDTH/2+320*RENDER_WIDTH/640*self.x_factor*x/z, 240-320*y/z,
                                 1/z, u/z, v/z, gain)
                                for x, y, z, u, v, gain in polygon]
                     if len(polygon) < 3: continue
@@ -219,7 +221,7 @@ class Tunnel:
         pixels=render_tunnel(scene,triangles,raw,reference.ATLAS)
         rgb = np.stack(((pixels >> 11)*255//31, ((pixels >> 5) & 63)*255//63,
                         (pixels & 31)*255//31), axis=-1).astype('uint8')
-        return Image.fromarray(rgb).resize((640, 480), Image.Resampling.NEAREST)
+        return Image.fromarray(rgb).resize((preview_width(self.aspect), 480), Image.Resampling.NEAREST)
 
     def preview(self, path, seconds=0):
         path = Path(path); path.parent.mkdir(parents=True, exist_ok=True)
@@ -379,6 +381,7 @@ def benchmark(tunnel, fps=60):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
+    add_aspect_argument(p)
     p.add_argument('--port'); p.add_argument('--baud', type=int, default=BAUD)
     p.add_argument('--fps', type=float, default=60)
     p.add_argument('--duration', type=float, default=0, help='seconds; zero runs until Ctrl-C')
@@ -420,7 +423,7 @@ def main(argv=None):
         p.error('--verilator requires --frames')
     if args.verilator and args.baud!=BAUD:
         p.error('Verilator capture uses 3 Mbaud frame-stream transport')
-    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous, solid=args.solid, gouraud=args.gouraud, background=args.background, config=gpu_config(args.gpu_config or 80))
+    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous, solid=args.solid, gouraud=args.gouraud, background=args.background, config=gpu_config(args.gpu_config or 80), aspect=args.aspect)
     except ValueError as error: p.error(str(error))
     if args.preview:
         tunnel.preview(args.preview, args.seconds); print(f'Wrote {args.preview}'); return

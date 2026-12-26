@@ -2,6 +2,7 @@
 """Animated PS1Slug showcase over UART, or an offline --preview image."""
 import argparse
 from demo_timing import uses_ack_pacing
+from display_aspect import add_aspect_argument, horizontal_factor, preview_width
 import csv
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
@@ -40,7 +41,8 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True,floor_scale=None,fog=None,wireframe=False,config=GPU_80):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True,floor_scale=None,fog=None,wireframe=False,config=GPU_80,aspect="4:3"):
+        self.aspect=aspect; self.x_factor=horizontal_factor(aspect)
         self.wireframe=bool(wireframe)
         self.config=gpu_config(config)
         if self.wireframe and fog is not None: raise ValueError('wireframe requires fog to be disabled')
@@ -149,7 +151,7 @@ class Slug:
                     light=1. if determinant>0 else WIREFRAME_BACK_LIGHT
                 elif determinant<=0: return
             polygon=clip_polygon([(*point,*tex,float(gain)) for point,tex,gain in zip(p,uv,vertex_lights if vertex_lights is not None else (1,1,1))],lambda a:a[2]-.1)
-            polygon=[(RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*x/z,240-focal*y/z,1/z,u/z,v/z,gain) for x,y,z,u,v,gain in polygon]
+            polygon=[(RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*self.x_factor*x/z,240-focal*y/z,1/z,u/z,v/z,gain) for x,y,z,u,v,gain in polygon]
             for d in (lambda a:a[0],lambda a:RENDER_WIDTH-a[0],lambda a:a[1],lambda a:480-a[1]):
                 if polygon: polygon=clip_polygon(polygon,d)
             for i in range(1,len(polygon)-1):
@@ -175,7 +177,7 @@ class Slug:
         vertex_lights=self.vertex_lighting(positions*deform,faces,seconds) if gouraud else np.ones(len(positions))
         body_camera=camera(positions)
         if np.all(body_camera[:,2]>=.1):
-            sx=RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*body_camera[:,0]/body_camera[:,2]
+            sx=RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*self.x_factor*body_camera[:,0]/body_camera[:,2]
             sy=240-focal*body_camera[:,1]/body_camera[:,2]
             inside=np.all((sx>=0)&(sx<=RENDER_WIDTH)&(sy>=0)&(sy<=480))
         else: inside=False
@@ -224,7 +226,7 @@ class Slug:
             p=camera(corners)
             # A single axis-aligned sprite avoids six per-line edge divisions.
             q=1/p[0,2]
-            x0,x1=RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*p[[0,1],0]*q
+            x0,x1=RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*self.x_factor*p[[0,1],0]*q
             y0,y1=240-focal*p[[0,3],1]*q
             # Clip the rectangle by interpolating its UV endpoints.
             left,rect_right=max(0.,x0),min(float(RENDER_WIDTH),x1); top,bottom=max(0.,y0),min(480.,y1)
@@ -307,7 +309,7 @@ class Slug:
         pixels=reference.raster(pack_triangles(triangles,config=self.config),self.background,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
         rgb=np.stack((((pixels>>11)&31)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=2).astype('uint8')
         Path(path).parent.mkdir(parents=True,exist_ok=True)
-        Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
+        Image.fromarray(rgb).resize((preview_width(self.aspect),480),Image.Resampling.NEAREST).save(path)
 
 
 @dataclass(frozen=True)
@@ -389,6 +391,7 @@ PROFILE_COLUMNS=('seconds','scene_seconds','generation','cycles','lod','transpor
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
+    add_aspect_argument(parser)
     parser.add_argument('--port'); parser.add_argument('--baud',type=int,default=3_000_000)
     parser.add_argument('--fps',type=float,default=60); parser.add_argument('--duration',type=float,default=0)
     parser.add_argument('--lod',type=int,choices=(12,16,20,24,32,44),default=44,help='body triangle count; default preserves the original mesh')
@@ -423,7 +426,7 @@ def main(argv=None):
     if not math.isfinite(args.eye_light_hz) or args.eye_light_hz<0: parser.error('eye light update rate must be finite and nonnegative')
     if args.wireframe and args.fog: parser.error('--wireframe cannot be combined with --fog')
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting,floor_scale=args.floor_scale,wireframe=args.wireframe,config=gpu_config(args.gpu_config or 80),
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting,floor_scale=args.floor_scale,wireframe=args.wireframe,config=gpu_config(args.gpu_config or 80),aspect=args.aspect,
                   fog=Fog(args.fog_near,args.fog_far) if args.fog else None)
     except ValueError as error:
         parser.error(str(error))

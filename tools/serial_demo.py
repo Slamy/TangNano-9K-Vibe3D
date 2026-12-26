@@ -8,6 +8,7 @@ import struct
 import time
 from atlas import diagnostic_uv, encode as encode_atlas
 from demo_timing import uses_ack_pacing
+from display_aspect import add_aspect_argument, horizontal_factor
 from vibe3d import face_light, RENDER_WIDTH, Client, DeviceError, Triangle, Vertex, image_texture, prepare_scene
 
 FACES = (
@@ -35,7 +36,8 @@ def clip_polygon(points, distance):
     return result
 
 
-def cube(seconds,lighting=False,materials="textured",atlas_height=160):
+def cube(seconds,lighting=False,materials="textured",atlas_height=160,aspect="4:3"):
+    x_factor=horizontal_factor(aspect)
     ax = seconds * 2 * math.pi / (512 / 59.94006)
     ay = 3 * ax
     sx, cx, sy, cy = math.sin(ax), math.cos(ax), math.sin(ay), math.cos(ay)
@@ -58,7 +60,7 @@ def cube(seconds,lighting=False,materials="textured",atlas_height=160):
             continue
         # Screen-space clipping interpolates q, uq, vq rather than affine UV.
         polygon = [
-            (RENDER_WIDTH/2 + (400*RENDER_WIDTH/640) * x / z, 240 - 400 * y / z, 1 / z, u / z, v / z)
+            (RENDER_WIDTH/2 + (400*RENDER_WIDTH/640) * x_factor * x / z, 240 - 400 * y / z, 1 / z, u / z, v / z)
             for x, y, z, u, v in polygon
         ]
         a, b, c = polygon[:3]
@@ -101,6 +103,7 @@ def print_profile(samples):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    add_aspect_argument(parser)
     parser.add_argument("--port")
     parser.add_argument("--lighting",action="store_true",help="host-calculated flat ambient/diffuse lighting")
     parser.add_argument("--materials",choices=("textured","solid","mixed"),default="textured")
@@ -170,7 +173,7 @@ def main(argv=None):
                 frame_start = time.monotonic()
                 preparing = time.perf_counter()
                 cpu = time.thread_time()
-                scene = prepare_scene(cube(frame_start - start, args.lighting, args.materials,client.config.atlas_height),config=client.config)
+                scene = prepare_scene(cube(frame_start - start, args.lighting, args.materials,client.config.atlas_height,args.aspect),config=client.config)
                 prepare_ms = (time.perf_counter() - preparing) * 1000
                 prepare_cpu_ms = (time.thread_time() - cpu) * 1000
                 try:

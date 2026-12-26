@@ -2,6 +2,7 @@
 """64-triangle Gouraud landscape, streamed to the existing Tang Nano bitstream."""
 import argparse
 from demo_timing import uses_ack_pacing
+from display_aspect import add_aspect_argument, horizontal_factor, preview_width
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 import math
@@ -35,8 +36,9 @@ def surface(x,z,seconds):
 
 
 class Terrain:
-    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE,vertex_colors=False,columns=8,config=GPU_80):
+    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE,vertex_colors=False,columns=8,config=GPU_80,aspect="4:3"):
         if columns not in (8,10): raise ValueError('columns must be 8 (64 triangles) or 10 (80 triangles)')
+        self.aspect=aspect; self.x_factor=horizontal_factor(aspect)
         self.columns=columns
         if shading not in ('flat','gouraud'): raise ValueError('invalid shading')
         if not math.isfinite(scale) or not 0<scale<=1: raise ValueError('scale must be in (0,1]')
@@ -84,7 +86,7 @@ class Terrain:
             points.append((x,h,z))
             # A row-colour atlas makes height continuous across shared edges.
             v=(.5+(h+.5)*(self.config.atlas_height-1))/self.config.atlas_height
-            vertices.append(Vertex((320+self.focal*(cx/depth-self.center[0]))*RENDER_WIDTH/640,
+            vertices.append(Vertex((320+self.x_factor*self.focal*(cx/depth-self.center[0]))*RENDER_WIDTH/640,
                                    240-self.focal*(cy/depth-self.center[1]),
                                    1/depth,.5,v,gain,
                                    self.colors[max(0,min(self.config.atlas_height-1,round((h+.5)*(self.config.atlas_height-1))))] if self.vertex_colors else None))
@@ -123,7 +125,7 @@ class Terrain:
         pixels=reference.raster(pack_triangles(self.triangles(seconds),config=self.config),BACKGROUND,dither=dither)
         rgb=np.stack(((pixels>>11)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=-1).astype('uint8')
         path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
-        Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
+        Image.fromarray(rgb).resize((preview_width(self.aspect),480),Image.Resampling.NEAREST).save(path)
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,7 @@ def benchmark(terrain):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
+    add_aspect_argument(p)
     p.add_argument('--columns',type=int,choices=(8,10),default=8,help='8 columns = 64 triangles; 10 columns = 80')
     p.add_argument('--port');p.add_argument('--baud',type=int,default=BAUD)
     p.add_argument('--fps',type=float,default=60);p.add_argument('--duration',type=float,default=0)
@@ -191,7 +194,7 @@ def main(argv=None):
     args=p.parse_args(argv)
     if not math.isfinite(args.fps) or args.fps<=0 or not math.isfinite(args.duration) or args.duration<0 or not math.isfinite(args.seconds) or args.baud<=0:
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
-    try: terrain=Terrain(args.solid,args.shading,args.scale,args.vertex_colors,args.columns)
+    try: terrain=Terrain(args.solid,args.shading,args.scale,args.vertex_colors,args.columns,aspect=args.aspect)
     except ValueError as error: p.error(str(error))
     terrain.set_config(gpu_config(args.gpu_config or 80))
     if args.preview_no_dither and not args.preview: p.error('--preview-no-dither requires --preview')
