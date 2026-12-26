@@ -192,11 +192,13 @@ def transfer_payload(transfer):
     colored = getattr(s, "colored_fog", False)
     if colored and table is None:
         raise ValueError("colored fog requires a fog table")
+    # Bit 4 marks fog payloads that include a separate RGB565 fog color.
     flags = (
         int(transfer.keyframe)
         | (2 if table is not None else 0)
         | (4 if getattr(s, "features", 0) & FEATURE_HOMOGENEOUS else 0)
         | (8 if colored else 0)
+        | (16 if table is not None else 0)
     )
     return (
         struct.pack(
@@ -207,7 +209,15 @@ def transfer_payload(transfer):
             0 if transfer.keyframe else transfer.base_generation,
             (transfer.base_generation + 1) & 65535,
         )
-        + (bytes([shift]) + table if table is not None else b"")
+        + (
+            bytes([shift])
+            + table
+            + struct.pack(
+                "<H", s.background if s.fog_color is None else s.fog_color
+            )
+            if table is not None
+            else b""
+        )
         + transfer.body
     )
 
@@ -218,7 +228,8 @@ def decode_transfer(payload, base, generation, config=GPU_80):
         raise ValueError("short frame header")
     flags, count, bg, bgen, target = struct.unpack_from("<BBHHH", payload)
     if (
-        flags > 15
+        flags > 31
+        or bool(flags & 16) != bool(flags & 2)
         or count > config.capacity
         or target != (generation + 1) & 65535
     ):
@@ -238,12 +249,12 @@ def decode_transfer(payload, base, generation, config=GPU_80):
     records = []
     if fogged:
         if (
-            len(payload) < 73
+            len(payload) < 75
             or payload[8] > 12
             or any(x > 128 for x in payload[9:73])
         ):
             raise ValueError("invalid fog table")
-        cursor = 73
+        cursor = 75
     for _ in range(count):
         if cursor >= len(payload):
             raise ValueError("missing source")

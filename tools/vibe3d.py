@@ -189,7 +189,7 @@ class Triangle:
 class Fog:
     """Per-pixel fog, linear in inverse camera depth between near and far.
 
-    FPGA scenes blend lit surfaces toward the scene background. The legacy
+    FPGA scenes blend lit surfaces toward the configured fog color. The legacy
     ``apply`` helper below still approximates black fog using vertex lighting.
     """
 
@@ -990,6 +990,7 @@ class PreparedScene:
     fog_shift: int = 12
     colored_fog: bool = False
     config: GPUConfig = GPU_80
+    fog_color: int | None = None
 
 
 def prepare_scene(
@@ -999,6 +1000,7 @@ def prepare_scene(
     *,
     _record_builder=None,
     config=GPU_80,
+    fog_color=None,
 ) -> PreparedScene:
     """CPU-only work: safe to run on a worker while the serial owner waits."""
     started = time.perf_counter()
@@ -1039,6 +1041,8 @@ def prepare_scene(
         )
     )
     struct.pack("<H", background)  # Reject bad backgrounds before any command.
+    fog_color = background if fog_color is None else fog_color
+    struct.pack("<H", fog_color)
     features = FEATURE_PREPARED | FEATURE_ATLAS | extra_features
     if len(records) > 64:
         features |= FEATURE_PRIMITIVES_80
@@ -1069,8 +1073,9 @@ def prepare_scene(
         tuple(keys),
         fog_table,
         fog_shift,
-        bool(fog and background),
+        bool(fog and fog_color),
         config,
+        fog_color,
     )
 
 
@@ -1326,9 +1331,9 @@ class Client:
                         ).items():
                             profile[k] += v
                 except DeviceError as error:
-                    if error.status == 2 and scene.colored_fog:
+                    if error.status == 2 and scene.fog_table is not None:
                         raise RuntimeError(
-                            "FPGA rejected colored fog; it may need an updated bitstream"
+                            "FPGA rejected fog data; it may need an updated bitstream"
                         ) from error
                     if error.status != 7 or recovery:
                         raise
@@ -1413,6 +1418,8 @@ class Client:
         triangles: list[Triangle],
         background: int = 0,
         fog: Fog | None = None,
+        *,
+        fog_color: int | None = None,
     ) -> dict:
         return self.present_prepared(
             prepare_scene(
@@ -1420,6 +1427,7 @@ class Client:
                 background,
                 fog,
                 config=getattr(self, "config", GPU_80),
+                fog_color=fog_color,
             )
         )
 

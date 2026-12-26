@@ -53,7 +53,7 @@ module video_core #(parameter UART_BAUD=3000000) (
     wire [31:0] descriptor_data;
     wire [8:0] bin_address;
     wire large_scene;
-    wire [15:0] bin_data, background;
+    wire [15:0] bin_data, background, fog_color;
     wire fog_enabled,fog_write,fog_bank,homogeneous_enabled;
     wire [3:0] fog_shift;
     wire [5:0] fog_address;
@@ -68,12 +68,12 @@ module video_core #(parameter UART_BAUD=3000000) (
         .clk(render_clk),.reset(reset_render),.frame_start(frame_sync[1]!=frame_seen),
         .uart_rx(uart_rx),.uart_tx(uart_tx),.descriptor_address(descriptor_address),
         .descriptor_data(descriptor_data),.renderer_busy(render_busy),.bin_address(bin_address),.bin_data(bin_data),.large_scene(large_scene),
-        .background(background),.fog_enabled(fog_enabled),.homogeneous_enabled(homogeneous_enabled),.fog_write(fog_write),.fog_shift(fog_shift),.fog_bank(fog_bank),.fog_address(fog_address),.fog_data(fog_data),.texture_write(texture_write),.texture_address(texture_address),
+        .background(background),.fog_color(fog_color),.fog_enabled(fog_enabled),.homogeneous_enabled(homogeneous_enabled),.fog_write(fog_write),.fog_shift(fog_shift),.fog_bank(fog_bank),.fog_address(fog_address),.fog_data(fog_data),.texture_write(texture_write),.texture_address(texture_address),
         .texture_data(texture_data),.measured_max(max_cycles),.deadline_error(error_render || pixel_fault_sync[1]),.scanline_clipped(clipped_render));
     renderer draw (
 
         .clk(render_clk),.reset(reset_render),.line_start(line_start),.line_y(job_y),
-        .background(background),.fog_enabled(fog_enabled),.homogeneous_enabled(homogeneous_enabled),.fog_write(fog_write),.fog_shift(fog_shift),.fog_bank(fog_bank),.fog_address(fog_address),.fog_data(fog_data),.descriptor_address(descriptor_address),.descriptor(descriptor_data),.descriptor_read(descriptor_read),.bin_read(bin_read),
+        .background(background),.fog_color(fog_color),.fog_enabled(fog_enabled),.homogeneous_enabled(homogeneous_enabled),.fog_write(fog_write),.fog_shift(fog_shift),.fog_bank(fog_bank),.fog_address(fog_address),.fog_data(fog_data),.descriptor_address(descriptor_address),.descriptor(descriptor_data),.descriptor_read(descriptor_read),.bin_read(bin_read),
         .bin_address(bin_address),.bin_data(bin_data),.large_scene(large_scene),.texture_write(texture_write),
         .texture_address(texture_address),.texture_data(texture_data),
         .busy(render_busy),.done(render_done),.write_valid(write_valid),.write_x(write_x),

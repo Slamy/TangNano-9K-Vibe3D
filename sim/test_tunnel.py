@@ -43,6 +43,34 @@ from demo_timing import usb_latency_timer
 
 
 class TunnelTests(unittest.TestCase):
+    def test_rotation_rolls_camera_around_flight_direction(self):
+        _, baseline = Tunnel().triangles(1, return_faces=True)
+        _, rotated = Tunnel(rotation_speed=90).triangles(1, return_faces=True)
+        key = next(iter(baseline.keys() & rotated.keys()))
+        for before, after in zip(baseline[key], rotated[key]):
+            self.assertAlmostEqual(after[0], before[1], places=9)
+            self.assertAlmostEqual(after[1], -before[0], places=9)
+            self.assertAlmostEqual(after[2], before[2], places=9)
+        self.assertEqual(
+            Tunnel().triangles(1), Tunnel(rotation_speed=0).triangles(1)
+        )
+
+    def test_rotation_option_reaches_preview(self):
+        for arguments, expected in (
+            (["--rotate"], 30),
+            (["--rotate", "-45"], -45),
+            (["--rotation-speed", "15"], 15),
+        ):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(Tunnel, "preview", autospec=True) as preview,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                main([*arguments, "--preview", "unused.png"])
+                self.assertEqual(
+                    preview.call_args.args[0].rotation_speed, expected
+                )
+
     def test_usb_timer_diagnostic_resolves_alias_without_changing_setting(
         self,
     ):
@@ -319,6 +347,9 @@ class TunnelTests(unittest.TestCase):
             )
         empty = prepare_scene([], background=pink)
         self.assertTrue(np.all(render_tunnel(empty, [], [], None) == pink))
+        model = Tunnel(background=pink)
+        model.background = 0xF800
+        self.assertEqual(prepare_frame(model, 0).scene.fog_color, 0xF800)
 
     def test_background_option_reaches_preview(self):
         with (
@@ -329,6 +360,8 @@ class TunnelTests(unittest.TestCase):
                 [
                     "--background",
                     "pink",
+                    "--fog-color",
+                    "blue",
                     "--homogeneous",
                     "--preview",
                     "unused.png",
@@ -336,6 +369,9 @@ class TunnelTests(unittest.TestCase):
             )
         self.assertEqual(
             preview.call_args.args[0].background, parse_background("pink")
+        )
+        self.assertEqual(
+            preview.call_args.args[0].fog_color, parse_background("blue")
         )
 
     def test_numbered_preview_frames_and_interrupt(self):
@@ -607,6 +643,9 @@ class TunnelTests(unittest.TestCase):
         for seconds in (math.inf, math.nan):
             with self.assertRaises(ValueError):
                 Tunnel().triangles(seconds)
+        for speed in (math.inf, -math.inf, math.nan):
+            with self.assertRaises(ValueError):
+                Tunnel(rotation_speed=speed)
 
 
 if __name__ == "__main__":

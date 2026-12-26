@@ -15,7 +15,7 @@ module frame_stream (
     output reg [2:0] header_index,
     output reg done,replay,
     output reg [3:0] error,
-    output wire fog_write,fog_shift_write,
+    output wire fog_write,fog_shift_write,fog_color_write, fog_color_high,
     output wire [5:0] fog_address,
     output wire [7:0] fog_data,
     output reg read_valid,
@@ -58,7 +58,9 @@ module frame_stream (
     reg fog_gain_bad,fog_shift_bad;
     reg [6:0] fog_cursor;
     assign fog_shift_write=(state==FOG) && byte_accept && fog_cursor==0 && !fog_shift_bad;
-    assign fog_write=(state==FOG) && byte_accept && fog_cursor!=0 && !fog_gain_bad;
+    assign fog_write=(state==FOG) && byte_accept && fog_cursor>=1 && fog_cursor<=64 && !fog_gain_bad;
+    assign fog_color_write=(state==FOG) && byte_accept && fog_cursor>=65;
+    assign fog_color_high=fog_cursor==66;
     assign fog_address=fog_cursor[5:0]-1'b1;
     assign fog_data=byte_data;
     reg keyframe,source_zero,is_bin,second;
@@ -157,10 +159,11 @@ module frame_stream (
         byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
 `ifdef VIBE3D_GPU_106
         source_bad<=keyframe || byte_data>=106 || byte_data>=active_count;
-        flag_bad<=byte_data>15;count_bad<=byte_data>106;
+        // Fog frames carry an explicit RGB565 color and must set format bit 4.
+        flag_bad<=byte_data>31 || byte_data[4]!=byte_data[1];count_bad<=byte_data>106;
 `else
         source_bad<=keyframe || byte_data>=80 || byte_data>=active_count;
-        flag_bad<=byte_data>15;count_bad<=byte_data>80;
+        flag_bad<=byte_data>31 || byte_data[4]!=byte_data[1];count_bad<=byte_data>80;
 `endif
         fog_gain_bad<=byte_data>128;fog_shift_bad<=byte_data>12;
         run_count_bad<=byte_data==0 || byte_data>8;
@@ -223,8 +226,8 @@ module frame_stream (
             end
             end
             FOG: begin state<=FOG; if(byte_accept) begin
-                if((fog_cursor==0 && fog_shift_bad) || (fog_cursor!=0 && fog_gain_bad)) fail(2);
-                else if(fog_cursor==64) state<=scene_empty ? CONTROL : SOURCE;
+                if((fog_cursor==0 && fog_shift_bad) || (fog_cursor>=1 && fog_cursor<=64 && fog_gain_bad)) fail(2);
+                else if(fog_cursor==66) state<=scene_empty ? CONTROL : SOURCE;
                 else fog_cursor<=fog_cursor+1'b1;
             end end
             SOURCE: begin state<=SOURCE; if(byte_accept) begin

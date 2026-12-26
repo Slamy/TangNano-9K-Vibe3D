@@ -196,7 +196,9 @@ def render_tunnel(scene, triangles, raw, atlas):
             scene.fog_shift,
             atlas,
             return_depth=True,
-            background=scene.background,
+            background=scene.background
+            if scene.fog_color is None
+            else scene.fog_color,
         )
         update = mask & (q > depth)
         image[update] = color[update]

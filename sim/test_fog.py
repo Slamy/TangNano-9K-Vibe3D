@@ -61,7 +61,7 @@ class FogTests(unittest.TestCase):
                     ),
                 )
             wire = transfer_payload(prepare_transfer(scene, None, 7))
-            self.assertEqual(wire[0], 3)
+            self.assertEqual(wire[0], 19)
             self.assertEqual(wire[8], scene.fog_shift)
             self.assertEqual(wire[9:73], scene.fog_table)
             self.assertEqual(
@@ -255,9 +255,47 @@ class FogTests(unittest.TestCase):
         ):
             client._present_stream(scene)
         invalid = bytearray(wire)
-        invalid[0] |= 16
+        invalid[0] |= 32
         with self.assertRaisesRegex(ValueError, "invalid frame header"):
             decode_transfer(invalid, None, 0)
+
+    def test_fog_color_is_independent_of_background(self):
+        triangle = Triangle(
+            (Vertex(0, 0, 0.2), Vertex(100, 0, 0.2), Vertex(0, 100, 0.2)),
+            texture=None,
+            color=0xFFFF,
+        )
+        scene = prepare_scene(
+            [triangle], background=0xF800, fog=Fog(2, 10), fog_color=0x001F
+        )
+        self.assertEqual(scene.fog_color, 0x001F)
+        wire = transfer_payload(prepare_transfer(scene, None, 0))
+        self.assertEqual(wire[73:75], b"\x1f\x00")
+        self.assertEqual(decode_transfer(wire, None, 0)[2], 0xF800)
+        legacy = bytearray(wire)
+        legacy[0] &= ~16
+        with self.assertRaisesRegex(ValueError, "invalid frame header"):
+            decode_transfer(legacy, None, 0)
+        image = reference.raster(
+            pack_triangles([triangle]),
+            background=scene.background,
+            fog_table=bytes(64),
+            fog_color=scene.fog_color,
+        )
+        self.assertEqual(int(image[20, 20]), 0x001F)
+        self.assertEqual(int(image[400, 400]), 0xF800)
+        self.assertEqual(
+            prepare_scene([triangle], background=0x07E0, fog=Fog()).fog_color,
+            0x07E0,
+        )
+        client = Client.__new__(Client)
+        client.present_prepared = Mock()
+        client.present(
+            [triangle], background=0xF800, fog=Fog(), fog_color=0x001F
+        )
+        self.assertEqual(
+            client.present_prepared.call_args.args[0].fog_color, 0x001F
+        )
 
     def test_range_and_visibility(self):
         fog = Fog(2, 10)

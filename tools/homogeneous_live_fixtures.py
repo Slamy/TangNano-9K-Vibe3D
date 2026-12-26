@@ -94,6 +94,7 @@ def main():
                 background=scene.background,
                 fog_table=scene.fog_table,
                 fog_shift=scene.fog_shift,
+                fog_color=scene.fog_color,
                 guard_padding=GUARD_PADDING,
             )
             if not np.array_equal(pixels, expected):
@@ -105,7 +106,7 @@ def main():
             raise RuntimeError("homogeneous flag mismatch")
         if i == 1:
             bad = bytearray(payload)
-            bad[0] |= 16
+            bad[0] |= 32
             command(FRAME_STREAM, bytes(bad), status=2)
             raw = bytearray(
                 cobs_decode(

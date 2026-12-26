@@ -52,8 +52,10 @@ def raster(
     fog_shift=12,
     guard_padding=0,
     atlas=None,
+    fog_color=None,
 ):
     atlas = ATLAS if atlas is None else atlas
+    fog_color = background if fog_color is None else fog_color
     image = np.full((480, RENDER_WIDTH), background, np.uint16)
     depth = np.zeros((480, RENDER_WIDTH), np.int64)
     for record in records:
@@ -218,23 +220,19 @@ def raster(
         dr = ((15 - DITHER_RANK) * 64 + 32) if dither else 0
         dg = ((15 - DITHER_RANK) * 32 + 16) if dither else 0
         r = np.clip(
-            (red8 * gain + (((background >> 11) & 31) << 3) * (128 - fog) + dr)
+            (red8 * gain + (((fog_color >> 11) & 31) << 3) * (128 - fog) + dr)
             >> 10,
             0,
             31,
         )
         g = np.clip(
-            (
-                green8 * gain
-                + (((background >> 5) & 63) << 2) * (128 - fog)
-                + dg
-            )
+            (green8 * gain + (((fog_color >> 5) & 63) << 2) * (128 - fog) + dg)
             >> 9,
             0,
             63,
         )
         b = np.clip(
-            (blue8 * gain + ((background & 31) << 3) * (128 - fog) + dr) >> 10,
+            (blue8 * gain + ((fog_color & 31) << 3) * (128 - fog) + dr) >> 10,
             0,
             31,
         )

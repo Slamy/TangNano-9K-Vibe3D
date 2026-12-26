@@ -158,11 +158,48 @@ def main():
             invalid = bytearray(
                 transfer_payload(prepare_transfer(scene, base, generation))
             )
-            invalid[0] |= 16  # Higher flag bits remain reserved.
+            invalid[0] |= 32  # Higher flag bits remain reserved.
             command(FRAME_STREAM, bytes(invalid), status=2)
-            invalid[0] |= 32
+            invalid[0] |= 64
             command(FRAME_STREAM, bytes(invalid), status=2)
             command(GET_STATUS, capture=capture)
+    # Background and fog colors switch together at the scene boundary.
+    for i, (background, fog_color, visibility) in enumerate(
+        ((0xF800, 0x001F, 0), (0x001F, 0x07E0, 64))
+    ):
+        scene = replace(
+            prepare_scene(
+                triangles,
+                background=background,
+                fog=Fog(2, 10),
+                fog_color=fog_color,
+            ),
+            fog_table=bytes([visibility] * 64),
+        )
+        body = transfer_payload(prepare_transfer(scene, base, generation))
+        generation += 1
+        capture = str(out / f"separate-fog{i}.rgb565")
+        reference.raster(
+            pack_triangles(triangles),
+            background=background,
+            fog_table=scene.fog_table,
+            fog_shift=scene.fog_shift,
+            fog_color=fog_color,
+        ).astype("<u2").tofile(capture)
+        command(FRAME_STREAM, body, capture)
+        base = scene
+        invalid = bytearray(
+            transfer_payload(prepare_transfer(scene, base, generation))
+        )
+        invalid[9] = 129
+        command(FRAME_STREAM, bytes(invalid), status=2)
+        command(GET_STATUS, capture=capture)
+        legacy = bytearray(
+            transfer_payload(prepare_transfer(scene, base, generation))
+        )
+        legacy[0] &= ~16
+        command(FRAME_STREAM, bytes(legacy), status=2)
+        command(GET_STATUS, capture=capture)
     # The marker is host-side detection only; it does not select an FPGA mode.
     scene = replace(
         prepare_scene(triangles, background=0xF81F, fog=Fog(2, 10)),

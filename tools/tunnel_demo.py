@@ -103,11 +103,15 @@ class Tunnel:
         solid=False,
         gouraud=True,
         background=BACKGROUND,
+        fog_color=None,
         config=GPU_80,
         aspect="4:3",
+        rotation_speed=0.0,
     ):
         if not math.isfinite(speed) or not 0 < speed <= 20:
             raise ValueError("speed must be finite in (0,20]")
+        if not math.isfinite(rotation_speed):
+            raise ValueError("rotation speed must be finite")
         if segments not in (3, 4):
             raise ValueError("segments must be 3 or 4")
         if not isinstance(background, int) or not 0 <= background <= 65535:
@@ -116,6 +120,7 @@ class Tunnel:
         self.x_factor = horizontal_factor(aspect)
         self.config = gpu_config(config)
         self.speed = speed
+        self.rotation_speed = rotation_speed
         self.segments = segments
         self.spacing = 18.0 / segments
         self.fog = Fog(8.0, 12.0) if fog else None
@@ -124,6 +129,11 @@ class Tunnel:
         self.solid = solid
         self.gouraud = gouraud
         self.background = background
+        if fog_color is not None and (
+            not isinstance(fog_color, int) or not 0 <= fog_color <= 65535
+        ):
+            raise ValueError("fog color must be RGB565")
+        self.fog_color = fog_color
 
     @staticmethod
     def ring(index, spacing=SPACING):
@@ -165,7 +175,10 @@ class Tunnel:
         )
         right = unit(cross((0, 1, 0), forward))
         up = cross(forward, right)
-        roll = 0.045 * math.sin(seconds * 0.47)
+        roll = (
+            0.045 * math.sin(seconds * 0.47)
+            + math.radians(self.rotation_speed) * seconds
+        )
         right, up = (
             tuple(
                 right[i] * math.cos(roll) + up[i] * math.sin(roll)
@@ -611,6 +624,7 @@ def prepare_frame(tunnel, seconds, base=None, generation=None):
         triangles,
         tunnel.background,
         fog=tunnel.fog,
+        fog_color=tunnel.fog_color,
         _record_builder=build_records,
         config=tunnel.config,
     )
@@ -759,6 +773,16 @@ def main(argv=None):
         help="forward speed in world units/second",
     )
     p.add_argument(
+        "--rotate",
+        "--rotation-speed",
+        nargs="?",
+        const=30.0,
+        default=0.0,
+        type=float,
+        metavar="DEG_PER_SEC",
+        help="rotate the view around the flight direction (default: 30 degrees/second when enabled; negative reverses)",
+    )
+    p.add_argument(
         "--segments",
         type=int,
         choices=(3, 4),
@@ -791,6 +815,12 @@ def main(argv=None):
         action=argparse.BooleanOptionalAction,
         default=True,
         help="interpolate vertex lighting (default); --no-gouraud uses flat lighting",
+    )
+    p.add_argument(
+        "--fog-color",
+        type=parse_background,
+        default=None,
+        help="fog colour name or #RRGGBB (default: background colour)",
     )
     p.add_argument(
         "--background",
@@ -870,8 +900,10 @@ def main(argv=None):
             solid=args.solid,
             gouraud=args.gouraud,
             background=args.background,
+            fog_color=args.fog_color,
             config=gpu_config(args.gpu_config or 80),
             aspect=args.aspect,
+            rotation_speed=args.rotate,
         )
     except ValueError as error:
         p.error(str(error))

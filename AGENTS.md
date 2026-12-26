@@ -10,7 +10,7 @@ The supported build-time presets are `GPU_CONFIG=80` (80 primitives, 128×160 at
 
 - Do not add FPGA compatibility modes or legacy protocol paths that consume resources. Update the host and tests to match the current FPGA design instead. If a change requires an incompatible bitstream, state that clearly.
 - Scene uploads use `FRAME_STREAM`. The former BEGIN_SCENE, DRAW_PREPARED, WRITE_BINS, PRESENT and ABORT_SCENE upload commands are removed. HELLO, GET_STATUS, GET_FEATURES and texture uploads remain supported. Packet retry/replay for the current protocol is required and is not a legacy upload path.
-- Fog blends toward the scene background. Do not restore a separate black-fog rendering mode for compatibility.
+- Fog has a scene-configurable color independent of the background; the host defaults it to the background when unspecified.
 
 ## Builds and verification
 

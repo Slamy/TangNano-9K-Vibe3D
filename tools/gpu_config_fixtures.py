@@ -103,7 +103,13 @@ def main():
         ([tile], fog),
     ]
     for i, (triangles, scene_fog) in enumerate(scenes):
-        scene = prepare_scene(triangles, 0x781F, scene_fog, config=cfg)
+        scene = prepare_scene(
+            triangles,
+            0x781F,
+            scene_fog,
+            config=cfg,
+            fog_color=0x07E0 if scene_fog is not None else None,
+        )
         transfer = prepare_transfer(scene, base, generation)
         if i == 1:
             assert transfer.body[0] == cfg.capacity - 1
@@ -114,6 +120,7 @@ def main():
             scene.background,
             fog_table=scene.fog_table,
             fog_shift=scene.fog_shift,
+            fog_color=scene.fog_color,
         ).astype("<u2").tofile(capture)
         packet = command(FRAME_STREAM, transfer_payload(transfer), capture)
         base = scene

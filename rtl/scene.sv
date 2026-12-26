@@ -15,7 +15,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     input wire [8:0] bin_address,
     output reg large_scene,
     output wire [15:0] bin_data,
-    output reg [15:0] background,
+    output reg [15:0] background, fog_color,
     output reg fog_enabled,homogeneous_enabled,
     output wire fog_write, fog_bank,
     output reg [3:0] fog_shift,
@@ -30,6 +30,8 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     localparam RENDER_WIDTH=640;
     reg active_bank, active_valid;
     reg staged_fog_enabled,staged_homogeneous_enabled;
+    reg [15:0] staged_fog_color;
+    wire fog_color_write, fog_color_high;
     reg [3:0] staged_fog_shift;
     wire fog_shift_write;
     always @(posedge clk) if(fog_shift_write) staged_fog_shift<=fog_data[3:0];
@@ -84,7 +86,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         .target_count(triangle_count),.active_count(active_count),.active_valid(active_valid),.generation(generation),
         .header_take(stream_header_take),.header_data(stream_header_data),.header_index(stream_header_index),.need_byte(stream_need_byte),
         .done(stream_done),.replay(stream_replay),.error(stream_error),
-        .fog_write(fog_write),.fog_shift_write(fog_shift_write),.fog_address(fog_address),.fog_data(fog_data),
+        .fog_write(fog_write),.fog_shift_write(fog_shift_write),.fog_color_write(fog_color_write),.fog_color_high(fog_color_high),.fog_address(fog_address),.fog_data(fog_data),
         .read_valid(stream_read_valid),.read_bin(stream_read_bin),.read_address(stream_read_address),
         .read_ready(stream_read_grant),.read_response(stream_read_response),.read_data(stream_read_data),
         .word_buffer(stream_word_buffer),
@@ -374,11 +376,15 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
             payload_address<=0; reply_start<=0; reply_replay<=0; reply_data<=0; reply_length<=0; reply_kind<=0; reply_status<=0;
             upload_write<=0;upload_address<=0;word_index<=0;texture_id<=0;prepared_q<=0;
             building<=0; poisoned<=0; triangle_count<=0;
-            staged_background<=0; state<=IDLE; read_return<=IDLE;
+            staged_background<=0; staged_fog_color<=0; fog_color<=0; state<=IDLE; read_return<=IDLE;
             cursor<=0;clear_index<=0;
             bin_offset<=0;bin_group_7<=0; texture_offset<=0; texel_count<=0; header_index<=0; texture_low<=0;
             texture_write<=0; texture_address<=0;
         end else begin
+            if(fog_color_write) begin
+                if(fog_color_high) staged_fog_color[15:8]<=fog_data;
+                else staged_fog_color[7:0]<=fog_data;
+            end
             bin_write<=0; texture_write<=0; upload_write<=0; reply_start<=0;
             state<=0;
             case(1'b1) // synthesis parallel_case
@@ -587,7 +593,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     state<=32'd1<<19;
  begin
                     if(frame_start) begin
-                        active_bank<=~active_bank; active_valid<=1;active_count<=triangle_count;large_scene<=triangle_count>64; background<=staged_background;fog_enabled<=staged_fog_enabled;homogeneous_enabled<=staged_homogeneous_enabled;fog_shift<=staged_fog_shift;
+                        active_bank<=~active_bank; active_valid<=1;active_count<=triangle_count;large_scene<=triangle_count>64; background<=staged_background;fog_color<=staged_fog_color;fog_enabled<=staged_fog_enabled;homogeneous_enabled<=staged_homogeneous_enabled;fog_shift<=staged_fog_shift;
                         generation<=generation+1'b1; building<=0;
                         reply_status<=0; reply_kind<=3; state<=REPLY_BUILD;
                     end

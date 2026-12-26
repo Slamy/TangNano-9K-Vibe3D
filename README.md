@@ -39,7 +39,7 @@ This is something that still needs to be added.
   * 80 primitives with 128x160 texture atlas
   * 106 primitives with 128x128 texture atlas
 * Vertex colors (when no textures are in use)
-* Depth based Fog (with background color) using a 64 entry lut
+* Depth based Fog (with custom fog color) using a 64 entry lut
 * Hardware dithering to reduce banding
 * Uses all available resources of the Tang Nano 9k, except the integrated SDRAM
 

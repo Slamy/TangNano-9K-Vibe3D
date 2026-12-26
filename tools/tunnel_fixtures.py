@@ -106,10 +106,16 @@ def main():
             frame(model.spacing / model.speed + offset, f"crossing{index}")
         if args.segments == 3:
             frame(0.0, "detailed", variant=Tunnel(segments=4))
+        for speed in (30, -30):
+            frame(
+                3.0,
+                f"rotation-{speed}",
+                variant=Tunnel(segments=args.segments, rotation_speed=speed),
+            )
     command(GET_STATUS)
     (out / "scene.commands").write_text("\n".join(lines) + "\n")
     captures = len(windows) + (
-        0 if args.peak_only else 3 + int(args.segments == 3)
+        0 if args.peak_only else 5 + int(args.segments == 3)
     )
     print(
         f"{len(lines)} commands; {len(windows)} flythrough windows; {captures} reference captures"

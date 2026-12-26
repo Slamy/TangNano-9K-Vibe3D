@@ -29,7 +29,7 @@ module stream_unit;
     frame_stream dut(.clk(clk),.reset(reset),.start(start),.abort(abort),
         .byte_valid(byte_valid),.byte_data(byte_data),.byte_pop(byte_pop),.need_byte(need_byte),
         .target_count(target_count),.active_count(7'd0),.active_valid(1'b1),.generation(generation),
-        .header_take(header_take),.header_data(header_data),.header_index(header_index),.done(done),.replay(replay),.error(error),.fog_write(),.fog_shift_write(),.fog_address(),.fog_data(),
+        .header_take(header_take),.header_data(header_data),.header_index(header_index),.done(done),.replay(replay),.error(error),.fog_write(),.fog_shift_write(),.fog_color_write(),.fog_color_high(),.fog_address(),.fog_data(),
         .read_valid(read_valid),.read_bin(read_bin),.read_address(read_address),.read_ready(read_ready),
         .read_response(read_tags[1]),.read_data(32'h0000beef),.word_buffer(word_buffer),
         .write_valid(write_valid),.write_bin(write_bin),.write_address(write_address),.write_data(write_data));
