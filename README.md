@@ -51,10 +51,11 @@ Transforms, projection, clipping and much of triangle setup must happen outside 
 
 ### Prerequisties
 
+* A [Tang Nano 9K](https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html)
 * GOWIN EDA V1.9.12.04
 * Verilator for Simulation
 * openFPGALoader for loading the bitstream and flashing
-* 
+
 ## Build and run
 
 To run the Python demos later
@@ -101,6 +102,8 @@ A simple cube with some textures
 ```sh
 python3 tools/cube_demo.py --port /dev/ttyUSB1
 ```
+![Cube Python simulation](docs/pics/cube.png)
+![Cube Atlas](docs/pics/cube_atlas.png)
 
 ### Triangles
 
@@ -110,6 +113,8 @@ Displays 80 or 106 individually rotating, untextured triangles with RGB vertex-c
 python3 tools/triangles_demo.py --port /dev/ttyUSB1 --profile
 ```
 
+![Triangles Python simulation](docs/pics/triangles.png)
+
 ### Terrain
 
 Renders an animated landscape with shared-vertex Gouraud lighting
@@ -118,11 +123,16 @@ Renders an animated landscape with shared-vertex Gouraud lighting
 python3 tools/terrain_demo.py --port /dev/ttyUSB1
 ```
 
-### Shadows
+![Terrain Python simulation](docs/pics/terrain.png)
+
+
+### Shadow
 
 Shows a moving cube and pyramid lit by an orbiting point light.
 
 The host projects each object's convex silhouette away from the point light onto a solid floor and submits it as dark geometry. The bright diamond marks the light's position. These hard shadows move with the objects and light; they do not darken textured floors or fall on other objects.
+
+![Shadow](docs/pics/shadow.png)
 
 ```sh
 python3 tools/shadow_demo.py --port /dev/ttyUSB1 --profile
@@ -130,27 +140,42 @@ python3 tools/shadow_demo.py --port /dev/ttyUSB1 --profile
 
 ### Tunnel
 
-The [rocky tunnel demo](docs/tunnel-demo.md) flies through a textured cave with Gouraud headlamp lighting and distance fog:
+Flying through a textured cave with Gouraud headlamp lighting and distance fog:
 
 ```sh
 python3 tools/tunnel_demo.py --port /dev/ttyUSB1 --profile
 ```
+
+![Tunnel](docs/pics/tunnel.png)
+![Tunnel Atlas](docs/pics/tunnel_atlas.png)
+
 
 ### PS1 Slug (only for larger atlas)
 
 This is an animated character showcase using a 3D model of my leopard slug character, intended for a PS1 game that I thought about making.
 That never happened, but the model was still around.
 
-
 ```sh
 python3 tools/slug_demo.py --port /dev/ttyUSB1 --fog --floor-scale 4
 ```
+
+Since indexed color is used, the eyeball billboard uses a trick to shade it.
+Here the atlas as it is uploaded and how it is visible
+
+![Slug atlas](docs/pics/slug_atlas.png)
+![Slug raw atlas](docs/pics/slug_atlas_eye_palette.png)
+
+![Slug](docs/pics/slug.png)
+
 
 For a fake wireframe rendering. Notice that the rendering budget is exhausted when the slug is horizontal. Parts of the floor will be missing.
 
 ```sh
 python3 tools/slug_demo.py --port /dev/ttyUSB2 --wireframe --floor-scale 4
 ```
+
+![Slug wireframe](docs/pics/slug_wire.png)
+
 
 ## Resource utilization
 

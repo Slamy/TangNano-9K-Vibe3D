@@ -51,7 +51,9 @@ def raster(
     fog_table=None,
     fog_shift=12,
     guard_padding=0,
+    atlas=None,
 ):
+    atlas = ATLAS if atlas is None else atlas
     image = np.full((480, RENDER_WIDTH), background, np.uint16)
     depth = np.zeros((480, RENDER_WIDTH), np.int64)
     for record in records:
@@ -154,12 +156,12 @@ def raster(
             )
         else:
             tx = np.clip(tu, 0, 255) // 2
-            ty = np.clip(tv, 0, 255) * ATLAS.shape[0] // 256
+            ty = np.clip(tv, 0, 255) * atlas.shape[0] // 256
         win = mask & (qq > depth)
         colors = (
             np.full((480, RENDER_WIDTH), solid_color, dtype=np.uint32)
             if solid
-            else ATLAS[ty, tx].astype(np.uint32)
+            else atlas[ty, tx].astype(np.uint32)
         )
         if record[1] & 1 and not vertex_color:
             win &= colors != 0

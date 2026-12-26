@@ -9,7 +9,11 @@ import time
 from atlas import diagnostic_uv, encode as encode_atlas
 from clipping import clip_polygon
 from demo_timing import uses_ack_pacing
-from display_aspect import add_aspect_argument, horizontal_factor
+from display_aspect import (
+    add_aspect_argument,
+    horizontal_factor,
+    preview_width,
+)
 from vibe3d import (
     face_light,
     RENDER_WIDTH,
@@ -18,6 +22,8 @@ from vibe3d import (
     Triangle,
     Vertex,
     image_texture,
+    gpu_config,
+    pack_triangles,
     prepare_scene,
 )
 
@@ -107,6 +113,72 @@ def cube(
     return triangles
 
 
+def build_atlas(texture_paths, atlas_height):
+    import numpy as np
+    from PIL import Image
+    from atlas import rgb565
+
+    diagnostics = [
+        int(s, 16)
+        for s in (Path(__file__).resolve().parents[1] / "assets/textures.hex")
+        .read_text()
+        .split()
+    ]
+    for slot in range(3):
+        data = (
+            image_texture(texture_paths[slot])
+            if slot < len(texture_paths)
+            else struct.pack(
+                "<4096H", *diagnostics[slot * 4096 : (slot + 1) * 4096]
+            )
+        )
+        if slot == 0:
+            colors = np.zeros((atlas_height, 128), dtype=np.uint16)
+        x, y = (slot % 2) * 64, (slot // 2) * 64
+        colors[y : y + 64, x : x + 64] = np.frombuffer(
+            data, dtype="<u2"
+        ).reshape(64, 64)
+    # Quantize user images together on the host when they exceed 256 colours.
+    rgb = np.stack(
+        (
+            (colors >> 11) * 255 // 31,
+            ((colors >> 5) & 63) * 255 // 63,
+            (colors & 31) * 255 // 31,
+        ),
+        axis=-1,
+    ).astype(np.uint8)
+    if len(np.unique(colors)) > 256:
+        colors = rgb565(
+            Image.fromarray(rgb).quantize(colors=256, dither=Image.Dither.NONE)
+        )
+    return encode_atlas(colors, atlas_height)
+
+
+def preview(path, seconds, lighting, materials, texture_paths, config, aspect):
+    import numpy as np
+    from PIL import Image
+    from atlas import decode
+    from serial_fixtures import raster
+
+    indices, palette = build_atlas(texture_paths, config.atlas_height)
+    atlas = decode(indices, palette, config.atlas_height)
+    triangles = cube(seconds, lighting, materials, config.atlas_height, aspect)
+    pixels = raster(pack_triangles(triangles, config=config), atlas=atlas)
+    rgb = np.stack(
+        (
+            (pixels >> 11) * 255 // 31,
+            ((pixels >> 5) & 63) * 255 // 63,
+            (pixels & 31) * 255 // 31,
+        ),
+        axis=-1,
+    ).astype(np.uint8)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(rgb).resize(
+        (preview_width(aspect), 480), Image.Resampling.NEAREST
+    ).save(path)
+
+
 def print_profile(samples):
     def average(key):
         return sum(p.get(key, 0) for p in samples) / len(samples)
@@ -128,6 +200,21 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_aspect_argument(parser)
     parser.add_argument("--port")
+    parser.add_argument(
+        "--preview", type=Path, help="write an offline preview image"
+    )
+    parser.add_argument(
+        "--seconds",
+        "--time",
+        type=float,
+        default=0,
+        help="animation time for the preview",
+    )
+    parser.add_argument(
+        "--gpu-config",
+        choices=("80", "106"),
+        help="GPU preset for offline preview; live connections auto-detect",
+    )
     parser.add_argument(
         "--lighting",
         action="store_true",
@@ -178,6 +265,20 @@ def main(argv=None):
         parser.error("use up to three textures and finite positive --fps")
     if not math.isfinite(args.duration) or args.duration < 0 or args.baud <= 0:
         parser.error("require finite duration >=0 and positive baud")
+    if not math.isfinite(args.seconds):
+        parser.error("preview time must be finite")
+    if args.preview:
+        preview(
+            args.preview,
+            args.seconds,
+            args.lighting,
+            args.materials,
+            args.texture,
+            gpu_config(args.gpu_config or 80),
+            args.aspect,
+        )
+        print(f"Wrote {args.preview}")
+        return
     with Client(args.port, args.baud, transport=args.transport) as client:
         stream = client.transport_name == "stream"
         ack_paced = uses_ack_pacing(args.fps, stream, args.pacing)
@@ -191,52 +292,9 @@ def main(argv=None):
         )
         if args.profile:
             print("Pacing:", "VBlank ACK" if ack_paced else "host timer")
-        diagnostics = [
-            int(s, 16)
-            for s in (
-                Path(__file__).resolve().parents[1] / "assets/textures.hex"
-            )
-            .read_text()
-            .split()
-        ]
-        for slot in range(3):
-            data = (
-                image_texture(args.texture[slot])
-                if slot < len(args.texture)
-                else struct.pack(
-                    "<4096H", *diagnostics[slot * 4096 : (slot + 1) * 4096]
-                )
-            )
-            import numpy as np
-
-            if slot == 0:
-                colors = np.zeros(
-                    (client.config.atlas_height, 128), dtype=np.uint16
-                )
-            x, y = (slot % 2) * 64, (slot // 2) * 64
-            colors[y : y + 64, x : x + 64] = np.frombuffer(
-                data, dtype="<u2"
-            ).reshape(64, 64)
-        # Quantize user images together on the host when they exceed 256 colours.
-        from PIL import Image
-
-        rgb = np.stack(
-            (
-                (colors >> 11) * 255 // 31,
-                ((colors >> 5) & 63) * 255 // 63,
-                (colors & 31) * 255 // 31,
-            ),
-            axis=-1,
-        ).astype(np.uint8)
-        from atlas import rgb565
-
-        if len(np.unique(colors)) > 256:
-            colors = rgb565(
-                Image.fromarray(rgb).quantize(
-                    colors=256, dither=Image.Dither.NONE
-                )
-            )
-        client.upload_atlas(*encode_atlas(colors, client.config.atlas_height))
+        client.upload_atlas(
+            *build_atlas(args.texture, client.config.atlas_height)
+        )
         initial_errors = client.status()["protocol_errors"]
         start = time.monotonic()
         last_report = start

@@ -5,8 +5,10 @@ import io
 import math
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
+from PIL import Image, ImageChops
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cube_demo
@@ -15,6 +17,58 @@ from vibe3d import prepare_scene
 
 
 class CubeLoopTests(unittest.TestCase):
+    def test_preview_uses_textures_and_does_not_connect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            texture = root / "red.png"
+            Image.new("RGB", (64, 64), "red").save(texture)
+            default = root / "default.png"
+            custom = root / "custom.png"
+            with patch("cube_demo.Client") as client:
+                cube_demo.main(["--preview", str(default), "--seconds", "1"])
+                cube_demo.main(
+                    [
+                        "--preview",
+                        str(custom),
+                        "--seconds",
+                        "1",
+                        "--texture",
+                        str(texture),
+                        "--texture",
+                        str(texture),
+                        "--texture",
+                        str(texture),
+                    ]
+                )
+                client.assert_not_called()
+            with Image.open(default) as first, Image.open(custom) as second:
+                self.assertEqual(first.size, (640, 480))
+                self.assertIsNotNone(
+                    ImageChops.difference(first, second).getbbox()
+                )
+
+    def test_preview_supports_106_preset_and_widescreen(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "preview.png"
+            with patch("cube_demo.Client") as client:
+                cube_demo.main(
+                    [
+                        "--preview",
+                        str(output),
+                        "--gpu-config",
+                        "106",
+                        "--aspect",
+                        "16:9",
+                        "--materials",
+                        "mixed",
+                        "--lighting",
+                    ]
+                )
+                client.assert_not_called()
+            with Image.open(output) as image:
+                self.assertEqual(image.size, (854, 480))
+                self.assertIsNotNone(image.getbbox())
+
     def run_demo(
         self, fps=60, pacing="auto", transport="stream", duration=0.6
     ):
