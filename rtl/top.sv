@@ -1,3 +1,4 @@
+`include "rtl/render_config.svh"
 `timescale 1ns / 1ps
 module top #(parameter UART_BAUD=3000000) (
     input wire clk,

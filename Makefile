@@ -10,7 +10,6 @@ GPU_CONFIG ?= 80
 ifeq ($(filter $(GPU_CONFIG),80 106),)
 $(error GPU_CONFIG must be 80 or 106)
 endif
-override RENDER_WIDTH := 640
 
 GOWIN_HOME ?= /opt/GOWIN/IDE
 CORE = rtl/depth_line_ram.sv rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
@@ -84,11 +83,11 @@ lint: $(ASSETS) | build
 synth: $(ASSETS) | build
 	$(YOSYS) -Q -T -p 'read_verilog -sv $(RTL); synth_gowin -top top; stat' > build/synthesis.log 2>&1
 gowin: $(ASSETS)
-	GOWIN_HOME="$(GOWIN_HOME)" $(PYTHON) tools/build_gpu.py --gpu-config $(GPU_CONFIG) --render-width $(RENDER_WIDTH)
+	GOWIN_HOME="$(GOWIN_HOME)" $(PYTHON) tools/build_gpu.py --gpu-config $(GPU_CONFIG)
 
 program:
-	$(PYTHON) tools/check_timing.py build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/validated/vibe3d.tr
-	openFPGALoader -b tangnano9k build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/validated/vibe3d.fs
+	$(PYTHON) tools/check_timing.py build/gpu-$(GPU_CONFIG)/width-640/validated/vibe3d.tr
+	openFPGALoader -b tangnano9k build/gpu-$(GPU_CONFIG)/width-640/validated/vibe3d.fs
 ifeq ($(GPU_CONFIG),106)
 test: host gpu-test
 else
@@ -98,7 +97,7 @@ clean:
 	rm -rf build impl
 
 .PHONY: startup
-build/startup_obj/Vstartup: Makefile build/render-config rtl/render_config.svh rtl/reset_control.sv $(VIDEO) sim/startup.sv $(ASSETS) | build
+build/startup_obj/Vstartup: Makefile rtl/render_config.svh rtl/reset_control.sv $(VIDEO) sim/startup.sv $(ASSETS) | build
 	$(VERILATOR) --binary --timing -j $(JOBS) $(VFLAGS) --top-module startup --Mdir build/startup_obj rtl/reset_control.sv $(VIDEO) sim/startup.sv > build/startup_compile.log 2>&1
 startup: build/startup_obj/Vstartup
 	$(PYTHON) tools/startup_fixtures.py
@@ -115,7 +114,7 @@ fog: build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 1 build/fog/scene.commands --profile | tee build/fog/rtl-test.log
 
 .PHONY: stream
-build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/eye_lighting.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) build/render-config | build
+build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/eye_lighting.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
 	$(PYTHON) tools/stream_fixtures.py > build/stream-fixtures.log
 stream: host build/stream.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/stream.commands --profile | tee build/stream_test.log
@@ -187,14 +186,14 @@ depth-ram: build/depth_line_obj/Vdepth_line_ram_test
 	$< | tee build/depth_line_test.log
 
 .PHONY: capacity
-build/primitive80/scene.commands: tools/capacity_fixtures.py tools/terrain_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+build/primitive80/scene.commands: tools/capacity_fixtures.py tools/terrain_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
 	$(PYTHON) tools/capacity_fixtures.py
 capacity: build/serial_obj/Vserial_harness build/primitive80/scene.commands
 	$(PYTHON) sim/test_capacity.py
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/primitive80/scene.commands --profile --max-cycles=1800; done | tee build/primitive80/rtl-test.log
 
 .PHONY: native-capacity
-build/ram_serial_obj/Vserial_harness: Makefile build/render-config rtl/render_config.svh $(VIDEO) sim/serial.cpp sim/serial_harness.sv build/gowin-depth-model.v $(ASSETS) | build
+build/ram_serial_obj/Vserial_harness: Makefile rtl/render_config.svh $(VIDEO) sim/serial.cpp sim/serial_harness.sv build/gowin-depth-model.v $(ASSETS) | build
 	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) -Wno-fatal -DVIBE3D_RAM_MODEL --top-module serial_harness --Mdir build/ram_serial_obj $(VIDEO) sim/serial_harness.sv build/gowin-depth-model.v $(CURDIR)/sim/serial.cpp > build/ram_serial_compile.log 2>&1
 native-capacity: build/ram_serial_obj/Vserial_harness build/primitive80/scene.commands
 	build/ram_serial_obj/Vserial_harness 7 build/primitive80/scene.commands --profile --max-cycles=1800 | tee build/primitive80/native-test.log
@@ -206,16 +205,16 @@ tunnel-host: | build
 	$(PYTHON) sim/test_homogeneous_probe.py > build/homogeneous_probe_test.log 2>&1
 	$(PYTHON) sim/test_homogeneous_rtl_trial.py > build/homogeneous_rtl_trial_test.log 2>&1
 	$(PYTHON) sim/test_homogeneous_production.py > build/homogeneous_production_test.log 2>&1
-build/tunnel/final/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/demo_timing.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+build/tunnel/final/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/demo_timing.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
 	$(PYTHON) tools/tunnel_fixtures.py
-build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
 	$(PYTHON) tools/tunnel_fixtures.py --peak-only
 tunnel: tunnel-host build/tunnel/final/scene.commands build/tunnel/peak/scene.commands build/serial_obj/Vserial_harness
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/tunnel/final/scene.commands --profile --max-cycles=1800; done | tee build/tunnel/final/rtl-test.log
 	build/serial_obj/Vserial_harness 7 build/tunnel/peak/scene.commands --profile --max-cycles=1800 | tee build/tunnel/peak/rtl-test.log
 
 .PHONY: tunnel-dense
-build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) build/render-config | build
+build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
 	$(PYTHON) tools/tunnel_fixtures.py --segments 4
 tunnel-dense: tunnel-host build/tunnel/dense/scene.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 7 build/tunnel/dense/scene.commands --profile --max-cycles=1800 | tee build/tunnel/dense/rtl-test.log
@@ -261,15 +260,15 @@ endif
 
 .PHONY: gpu-test gpu-harness
 gpu-harness:
-	mkdir -p build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)
-	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) $(if $(filter 106,$(GPU_CONFIG)),-DVIBE3D_GPU_106,) --top-module serial_harness --Mdir build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/serial_obj $(VIDEO) sim/serial_harness.sv $(CURDIR)/sim/serial.cpp > build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/compile.log 2>&1
+	mkdir -p build/gpu-$(GPU_CONFIG)/width-640
+	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) $(if $(filter 106,$(GPU_CONFIG)),-DVIBE3D_GPU_106,) --top-module serial_harness --Mdir build/gpu-$(GPU_CONFIG)/width-640/serial_obj $(VIDEO) sim/serial_harness.sv $(CURDIR)/sim/serial.cpp > build/gpu-$(GPU_CONFIG)/width-640/compile.log 2>&1
 gpu-test: gpu-harness stream-unit
 	$(PYTHON) sim/test_gpu_configs.py
 	$(PYTHON) tools/gpu_config_fixtures.py --gpu-config $(GPU_CONFIG)
-	build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/fixtures/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/rtl-test.log
+	build/gpu-$(GPU_CONFIG)/width-640/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-640/fixtures/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-640/rtl-test.log
 
 .PHONY: slug-wireframe
 slug-wireframe: gpu-harness
 	$(PYTHON) sim/test_slug_wireframe.py
 	$(PYTHON) tools/slug_wireframe_fixtures.py --gpu-config $(GPU_CONFIG)
-	build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/slug-wireframe/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/slug-wireframe/rtl-test.log
+	build/gpu-$(GPU_CONFIG)/width-640/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-640/slug-wireframe/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-640/slug-wireframe/rtl-test.log

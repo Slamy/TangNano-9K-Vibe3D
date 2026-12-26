@@ -1,3 +1,4 @@
+`include "rtl/render_config.svh"
 `timescale 1ns / 1ps
 module fragments #(parameter DITHER=1) (
     input wire clk,

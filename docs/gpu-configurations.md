@@ -17,7 +17,7 @@ make gowin GPU_CONFIG=106
 make program GPU_CONFIG=80     # or 106
 ```
 
-The Gowin build copies sources and assets into `build/gpu-<preset>/width-<width>/project`; only a passing bitstream/report is copied to the neighboring `validated` directory. Programming checks that directory's timing report before loading the bitstream. The pre-existing `impl/pnr/vibe3d.fs` is not overwritten. Choose `RENDER_WIDTH=256` if desired; the default is 640. Changing width requires a separate build.
+The Gowin build copies sources and assets into `build/gpu-<preset>/width-640/project`; only a passing bitstream/report is copied to the neighboring `validated` directory. Programming checks that directory's timing report before loading the bitstream. The pre-existing `impl/pnr/vibe3d.fs` is not overwritten.
 
 Live demo clients detect the connected GPU. The cube, tunnel, terrain and rotating-triangle demos support either configuration. The textured slug uses an atlas extending below row 127 and therefore requires preset 80. Its procedural `--wireframe` atlas works with either preset. For offline triangle, tunnel and terrain previews and benchmarks, specify `--gpu-config 80` or `--gpu-config 106`; the offline default is 80. A live `--gpu-config` argument, when supplied, must match the connected device in the terrain and tunnel demos. The triangle demo warns on a mismatch and uses the connected preset. The tunnel Verilator capture uses the corresponding simulation build.
 

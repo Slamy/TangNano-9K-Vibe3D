@@ -19,7 +19,7 @@ def render_frames(tunnel, directory, seconds=0, fps=60, duration=0, phase=7, cap
     first=directory/'frame_000000.png'
     if first.exists():raise FileExistsError(f'refusing to overwrite {first}; choose an empty directory')
     harness='build/serial_obj/Vserial_harness' if tunnel.config.capacity==80 else f'build/gpu-106/width-{RENDER_WIDTH}/serial_obj/Vserial_harness'
-    target=['make','build/serial_obj/Vserial_harness'] if tunnel.config.capacity==80 else ['make','gpu-harness','GPU_CONFIG=106',f'RENDER_WIDTH={RENDER_WIDTH}']
+    target=['make','build/serial_obj/Vserial_harness'] if tunnel.config.capacity==80 else ['make','gpu-harness','GPU_CONFIG=106']
     try:subprocess.run(target,cwd=ROOT,check=True)
     except FileNotFoundError as error:raise RuntimeError('make is required to build the Verilator harness') from error
     except subprocess.CalledProcessError as error:raise RuntimeError('failed to build the Verilator harness; see build/serial_compile.log') from error

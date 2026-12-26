@@ -217,13 +217,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     // fetch gives these pipelined comparisons time to settle before clipping.
     // Validated Y origins/edge deltas lie in [-7680,15360].
     reg signed [14:0] pref_vertex_y1,pref_vertex_y2;
-    reg [2:0] pref_below_vertex,below_vertex;
-    // Experiment only: 480 is outside the normal first-edge line range.
-    reg homogeneous_mode;
-    wire [2:0] crossing_edge=homogeneous_mode ? {ax[2]!=0, ax[1]!=0, ax[0]!=0} :
-                             {below_vertex[2]^below_vertex[0],
-                              below_vertex[1]^below_vertex[2],
-                              below_vertex[0]^below_vertex[1]};
+    reg [2:0] pref_below_vertex, crossing_edge;
     // These words arrive well before the last coefficient. Resolve crossing
     // flags in the fetch stage instead of spending preparation clocks on them.
     always @(posedge clk) begin
@@ -232,7 +226,13 @@ module renderer #(parameter BUDGET_ONLY=0) (
         pref_below_vertex[0]<=$signed(sub_y[15:0])>=$signed({3'd0,prefetched[1][28:16]});
         pref_below_vertex[1]<=$signed(sub_y[15:0])>=pref_vertex_y1;
         pref_below_vertex[2]<=$signed(sub_y[15:0])>=pref_vertex_y2;
-        if(take_descriptor) below_vertex<=pref_below_vertex;
+        if(take_descriptor) begin
+            if(homogeneous_enabled && {prefetched[19][31:28],prefetched[18][31:27]}==9'd480)
+                crossing_edge<={|prefetched[9][13:0], |prefetched[7][13:0], |prefetched[5][13:0]};
+            else crossing_edge<={pref_below_vertex[2]^pref_below_vertex[0],
+                                 pref_below_vertex[1]^pref_below_vertex[2],
+                                 pref_below_vertex[0]^pref_below_vertex[1]};
+        end
     end
     reg signed [28:0] edge_partial;
     reg signed [31:0] selected_c;
@@ -409,7 +409,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
 `ifdef VERILATOR
     // Check the width proof against full-width arithmetic during pixel and
     // admission simulations, including incoherent but range-valid descriptors.
-    wire signed [47:0] wide_estimate=product+$signed(edge_origin[edge_no]);
+    wire signed [47:0] wide_estimate=product+$signed(edge_origin[edge_no*32+:32]);
     wire signed [47:0] wide_partial=$signed(product[31:0])+selected_c;
     wire signed [47:0] wide_exact=edge_partial+$signed(product[31:0]);
     wire signed [47:0] wide_next=exact_edge+($signed(selected_a)<<<4);
@@ -506,7 +506,6 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     state[2]: begin
                         state<=ST_2;
                         if(take_descriptor) begin
-                            homogeneous_mode<=homogeneous_enabled && {prefetched[19][31:28],prefetched[18][31:27]}==9'd480;
                             ox<={2'd0,prefetched[1][13:0]}; oy<={3'd0,prefetched[1][28:16]};
                             gouraud<=prefetched[17][0]!=prefetched[17][1];
                             vertex_color<=prefetched[1][31] && prefetched[17][1:0]==2;

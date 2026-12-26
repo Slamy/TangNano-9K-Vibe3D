@@ -309,11 +309,13 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     reg [7:0] header_index;
     reg [7:0] texture_low;
     reg [8:0] bin_offset;
+    reg [2:0] bin_group_7;
     reg [15:0] allowed_bin,allowed_low;
     reg allowed_group_before,allowed_group_equal;
 `ifdef VIBE3D_GPU_106
     wire [8:0] bin_words=triangle_count>64 ? 9'd420 : 9'd240;
-    wire [2:0] bin_group=triangle_count>64 ? bin_offset % 7 : {1'b0,bin_offset[1:0]};
+    // Bin validation visits words sequentially; track the group directly.
+    wire [2:0] bin_group=triangle_count>64 ? bin_group_7 : {1'b0,bin_offset[1:0]};
 `else
     wire [8:0] bin_words=triangle_count>64 ? 9'd300 : 9'd240;
     // 16 and 256 are both 1 modulo 5. Small nibble lookups avoid the
@@ -374,7 +376,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
             building<=0; poisoned<=0; triangle_count<=0;
             staged_background<=0; state<=IDLE; read_return<=IDLE;
             cursor<=0;clear_index<=0;
-            bin_offset<=0; texture_offset<=0; texel_count<=0; header_index<=0; texture_low<=0;
+            bin_offset<=0;bin_group_7<=0; texture_offset<=0; texel_count<=0; header_index<=0; texture_low<=0;
             texture_write<=0; texture_address<=0;
         end else begin
             bin_write<=0; texture_write<=0; upload_write<=0; reply_start<=0;
@@ -473,7 +475,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     end
                     if(command_pending) begin
                         if(stream_validate) begin
-                            descriptor_base<=0;word_index<=0;clear_index<=0;bin_offset<=0;back_bin_address<=0;
+                            descriptor_base<=0;word_index<=0;clear_index<=0;bin_offset<=0;bin_group_7<=0;back_bin_address<=0;
                             state<=triangle_count==0 ? SCAN_BIN_READ : SCAN_READ;
                         end else if(frame_replayed) begin
                             building<=0;poisoned<=0;reply_status<=0;reply_kind<=3;state<=REPLY_BUILD;
@@ -533,7 +535,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
 `else
                             word_index<=0;descriptor_base<=descriptor_base+11'd24;clear_index<=clear_index+1'b1;
 `endif
-                            if(scan_last_descriptor) begin bin_offset<=0;back_bin_address<=0;state<=SCAN_BIN_READ;end
+                            if(scan_last_descriptor) begin bin_offset<=0;bin_group_7<=0;back_bin_address<=0;state<=SCAN_BIN_READ;end
                             else state<=SCAN_READ;
                         end else begin word_index<=word_index+1'b1;state<=SCAN_READ;end
                     end
@@ -572,7 +574,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     if(scanned_bin_bad) begin poisoned<=1;respond(5);end
                     else if(bin_offset==bin_words-1'b1) begin
                         state<=PRESENT_SETTLE;
-                    end else begin bin_offset<=bin_offset+1'b1;back_bin_address<=back_bin_address+1'b1;state<=SCAN_BIN_READ;end
+                    end else begin bin_offset<=bin_offset+1'b1;bin_group_7<=bin_group_7==6 ? 0 : bin_group_7+1'b1;back_bin_address<=back_bin_address+1'b1;state<=SCAN_BIN_READ;end
                 end
                 // Range checks are complete. Wait only for VBlank; scanout's
                 // hard deadline bounds overloaded lines without a dry run.

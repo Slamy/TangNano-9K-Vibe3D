@@ -20,7 +20,7 @@ module serial_harness (
 
         .uart_rx(uart_rx),.uart_tx(uart_tx),.red(red),.green(green),.blue(blue),.de(de),.hsync(hsync),.vsync(vsync),
         .x(),.y(raster_y),.video_x(video_x),.video_y(video_y),.geometry_ready(),.deadline_error(deadline_error),.max_cycles());
-    always @(posedge render_clk) if(!reset_render && core.write_valid && core.write_x>=RENDER_WIDTH)
+    always @(posedge render_clk) if(!reset_render && core.write_valid && core.write_x>=640)
         $fatal(1,"renderer wrote outside the scanline");
     assign generation=core.commands.generation;
     assign actual_cycles=core.cycles;

@@ -5,6 +5,8 @@ gowin_root="${GOWIN_HOME:-/opt/GOWIN/IDE}"
 # The command-line build needs no display. Override desktop settings such as
 # QT_QPA_PLATFORM=xcb inherited from the invoking terminal.
 export QT_QPA_PLATFORM=offscreen
+# Avoid selecting GLX for the headless build.
+export QT_QPA_OFFSCREEN_NO_GLX=1
 # Use Gowin's matching Qt plugins rather than another application's plugins.
 export QT_PLUGIN_PATH="$gowin_root/plugins/qt"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$gowin_root/plugins/qt/platforms"
