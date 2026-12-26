@@ -25,13 +25,16 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [63:0] remaining_mask;
     reg [1:0] bin_word, texture_id;
     reg color_key, rectangle;
-    reg signed [31:0] edge_slope[0:2], edge_origin[0:2];
-    reg [8:0] edge_first_line[0:2];
+    // Keep descriptor coefficients in packed registers. Some Gowin versions
+    // merge unpacked arrays with different descriptor sources incorrectly.
+    reg [95:0] edge_slope, edge_origin;
+    reg [26:0] edge_first_line;
     reg signed [47:0] estimate_sum;
     reg signed [31:0] edge_floor, exact_edge;
-    reg signed [15:0] ax[0:2], by[0:2], ox, oy;
-    reg signed [31:0] ec[0:2], gx[0:2], gy[0:2];
-    reg [17:0] base[0:2];
+    reg [47:0] ax, by;
+    reg signed [15:0] ox, oy;
+    reg [95:0] ec, gx, gy;
+    reg [53:0] base;
     reg [767:0] prefetch_bits;
     wire [31:0] prefetched[0:23];
     generate for(genvar w=0;w<24;w=w+1) begin: buffer_words
@@ -144,14 +147,14 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg edge_positive;
     reg signed [31:0] selected_origin_base;
     always @(posedge clk) begin
-        selected_a <= ax[edge_no];
-        edge_b_latched<=by[edge_no];
+        selected_a <= ax[(edge_no)*16+:16];
+        edge_b_latched<=by[(edge_no)*16+:16];
         // Look ahead at edge changes so the registered DSP input needs no extra clocks.
-        if(state[12] && edge_no!=2) edge_b_latched<=by[edge_no+1'b1];
+        if(state[12] && edge_no!=2) edge_b_latched<=by[(edge_no+1'b1)*16+:16];
         if(take_descriptor) edge_b_latched<=prefetched[5][31:16];
-        selected_c <= ec[edge_no];
+        selected_c <= ec[(edge_no)*32+:32];
         edge_positive <= selected_a > 0;
-        selected_origin_base <= $signed({2'b0, base[attr_clock>=7 ? 2 : (attr_clock>=5 ? 1 : 0)], 12'b0});
+        selected_origin_base <= $signed({2'b0, base[(attr_clock>=7 ? 2 : (attr_clock>=5 ? 1 : 0))*18+:18], 12'b0});
     end
     reg signed [47:0] tmp;
     reg signed [47:0] origin_sum;
@@ -190,7 +193,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 span_face<={color_key,texture_id};
                 for(integer i=0;i<3;i=i+1) begin
                     span_accum[i]<=accum[i];
-                    span_gx[i]<=gx[i];
+                    span_gx[i]<=gx[(i)*32+:32];
                 end
             end else if(span_active) begin
                 span_x<=span_x+1'b1;
@@ -223,7 +226,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
         select_b = 0;
         case (1'b1)  // synthesis parallel_case
             state[8]: begin
-                select_a = edge_slope[edge_no];
+                select_a = edge_slope[(edge_no)*32+:32];
                 select_b = edge_line_delta[edge_no];
             end
             state[7]: begin
@@ -231,12 +234,12 @@ module renderer #(parameter BUDGET_ONLY=0) (
                 select_b = sub_y;
             end
             state[9], state[10]: begin
-                select_a = ax[edge_no];
+                select_a = $signed(ax[(edge_no)*16+:16]);
                 select_b = {edge_floor[11:0],4'b1000};
             end
             state[16]: if(!BUDGET_ONLY && attr_clock<6) begin
                 // Six products enter the shared DSP on consecutive clocks.
-                select_a=attr_clock[0] ? gy[attr_clock[2:1]] : gx[attr_clock[2:1]];
+                select_a=attr_clock[0] ? gy[(attr_clock[2:1])*32+:32] : gx[(attr_clock[2:1])*32+:32];
                 select_b=attr_clock[0] ? sub_y-$signed(oy) : sub_x-$signed(ox);
             end
             default: begin
@@ -245,7 +248,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
     end
     reg signed [15:0] edge_line_delta[0:2];
     always @(posedge clk)
-        for(integer i=0;i<3;i=i+1) edge_line_delta[i]<=$signed({7'd0,y})-$signed({7'd0,edge_first_line[i]});
+        for(integer i=0;i<3;i=i+1) edge_line_delta[i]<=$signed({7'd0,y})-$signed({7'd0,edge_first_line[(i)*9+:9]});
     reg signed [31:0] exact_next, bound_plus_one, bound_plus_two;
     always @(posedge clk) begin
         bound_plus_one<=edge_floor+1;
@@ -334,13 +337,13 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         if(take_descriptor) begin
                             ox<=prefetched[1][15:0]; oy<=prefetched[1][31:16];
                             for(integer i=0;i<3;i=i+1) begin
-                                base[i]<=prefetched[2+i][17:0];
-                                ax[i]<=prefetched[5+2*i][15:0]; by[i]<=prefetched[5+2*i][31:16];
-                                ec[i]<=prefetched[6+2*i];
-                                gx[i]<=prefetched[11+2*i]; gy[i]<=prefetched[12+2*i];
-                                edge_slope[i]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
-                                edge_origin[i]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
-                                edge_first_line[i]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
+                                base[(i)*18+:18]<=prefetched[2+i][17:0];
+                                ax[(i)*16+:16]<=prefetched[5+2*i][15:0]; by[(i)*16+:16]<=prefetched[5+2*i][31:16];
+                                ec[(i)*32+:32]<=prefetched[6+2*i];
+                                gx[(i)*32+:32]<=prefetched[11+2*i]; gy[(i)*32+:32]<=prefetched[12+2*i];
+                                edge_slope[(i)*32+:32]<={{5{prefetched[18+2*i][26]}},prefetched[18+2*i][26:0]};
+                                edge_origin[(i)*32+:32]<={{4{prefetched[19+2*i][27]}},prefetched[19+2*i][27:0]};
+                                edge_first_line[(i)*9+:9]<={prefetched[19+2*i][31:28],prefetched[18+2*i][31:27]};
                             end
                             texture_id<=prefetched[17][1:0]; color_key<=prefetched[17][2];
                             rectangle<=prefetched[17][3]; edge_no<=0;
@@ -357,7 +360,7 @@ module renderer #(parameter BUDGET_ONLY=0) (
                         if(!crossing_edge[edge_no]) state<=ST_14;
                         else if(multiply_wait<2) multiply_wait<=multiply_wait+1'b1;
                         else begin
-                            estimate_sum<=product+$signed(edge_origin[edge_no]);
+                            estimate_sum<=product+$signed(edge_origin[(edge_no)*32+:32]);
                             state<=ST_7;
                         end
                     end
