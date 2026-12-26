@@ -4,7 +4,7 @@ This project is a scanline 3D renderer for the Tang Nano 9K. It renders without 
 
 ## GPU presets
 
-The supported build-time presets are `GPU_CONFIG=80` (80 primitives, 128×160 atlas; default) and `GPU_CONFIG=106` (106 primitives, 128×128 atlas). The FPGA is synthesized for one preset without runtime compatibility hardware. Live clients detect the preset from HELLO; offline previews may select `--gpu-config`. The slug requires preset 80. Preserve both presets and their separate build artifacts when changing the renderer.
+The supported build-time presets are `GPU_CONFIG=80` (80 primitives, 128×160 atlas; default) and `GPU_CONFIG=106` (106 primitives, 128×128 atlas). The FPGA is synthesized for one preset without runtime compatibility hardware. Live clients detect the preset from HELLO; offline previews may select `--gpu-config`. The textured slug requires preset 80; its procedural wireframe mode supports both presets. Preserve both presets and their separate build artifacts when changing the renderer.
 
 ## FPGA compatibility and protocol
 

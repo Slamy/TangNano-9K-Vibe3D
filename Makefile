@@ -267,3 +267,9 @@ gpu-test: gpu-harness stream-unit
 	$(PYTHON) sim/test_gpu_configs.py
 	$(PYTHON) tools/gpu_config_fixtures.py --gpu-config $(GPU_CONFIG)
 	build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/fixtures/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/rtl-test.log
+
+.PHONY: slug-wireframe
+slug-wireframe: gpu-harness
+	$(PYTHON) sim/test_slug_wireframe.py
+	$(PYTHON) tools/slug_wireframe_fixtures.py --gpu-config $(GPU_CONFIG)
+	build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/slug-wireframe/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/slug-wireframe/rtl-test.log

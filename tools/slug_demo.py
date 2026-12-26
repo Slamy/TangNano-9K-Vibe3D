@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 import time
 import numpy as np
-from vibe3d import MAX_PRIMITIVES, RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, FEATURE_PIXEL_FOG, FEATURE_FOG_DITHER, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene
+from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, FEATURE_PIXEL_FOG, FEATURE_FOG_DITHER, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene, GPU_80, gpu_config
 from serial_demo import clip_polygon
 from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 from eye_lighting import SphereEyes, EyePaletteUpdates
@@ -20,6 +20,7 @@ from eye_lighting import SphereEyes, EyePaletteUpdates
 ASSETS=Path(__file__).resolve().parents[1]/'assets/slug'
 BACKGROUND=0x1083
 DEFAULT_SCALE=.60
+WIREFRAME_BACK_LIGHT=48/128
 CAMERA_PERIOD=30.
 
 
@@ -39,17 +40,23 @@ def blink(seconds):
 
 
 class Slug:
-    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True,floor_scale=1.,fog=None):
+    def __init__(self,assets=ASSETS,lighting=True,light_direction=(.6,-.8,1.),ambient=.25,diffuse=.75,shading="gouraud",floor_repeat=4.,light_speed=-2.,eye_lighting=True,floor_scale=None,fog=None,wireframe=False,config=GPU_80):
+        self.wireframe=bool(wireframe)
+        self.config=gpu_config(config)
+        if self.wireframe and fog is not None: raise ValueError('wireframe requires fog to be disabled')
+        if not self.wireframe and self.config.atlas_height!=160:
+            raise ValueError('The textured slug demo requires the 80-slot GPU preset with its 128x160 atlas.')
         self.azimuth=1.2; self.elevation=.5; self.roll=0.
         self.appendage_lod=20
-        self.lighting=lighting
+        self.lighting=lighting and not self.wireframe
         if fog is not None and not isinstance(fog,Fog): raise ValueError('fog must be a Fog configuration')
         self.fog=fog
-        self.background=0 if fog is not None else BACKGROUND
+        self.background=0 if fog is not None or self.wireframe else BACKGROUND
         if shading not in ("flat","gouraud"): raise ValueError("shading must be flat or gouraud")
         self.shading=shading
         if not math.isfinite(floor_repeat) or floor_repeat<0: raise ValueError('floor repeat must be finite and nonnegative')
         self.floor_repeat=floor_repeat
+        if floor_scale is None: floor_scale=.55 if self.wireframe else 1.
         if not math.isfinite(floor_scale) or floor_scale<=0: raise ValueError('floor scale must be finite and positive')
         self.floor_scale=floor_scale
         self.light_direction=tuple(light_direction)
@@ -68,7 +75,7 @@ class Slug:
                           np.array([[atlas_uv(u,v,0,0,128,128) for u,v in faceuv] for faceuv in mesh['uv']]))
                      for key,mesh in self.model['body'].items()}
         self._original_atlas=((self.assets/'atlas.bin').read_bytes(),(self.assets/'palette.bin').read_bytes())
-        self.eyes=SphereEyes(*self._original_atlas) if eye_lighting else None
+        self.eyes=SphereEyes(*self._original_atlas) if eye_lighting and not self.wireframe else None
 
     def camera_basis(self,seconds):
         azimuth=self.azimuth+seconds*2*math.pi/CAMERA_PERIOD
@@ -129,11 +136,18 @@ class Slug:
             relative=np.array(points)*deform-center
             return np.column_stack((relative@right,relative@up,distance-relative@toward))
         def emit(points,uv,texture=0,key=False,cull=True,color=0xffff,light=1.,vertex_lights=None,wrap=None,cache_key=None):
+            wire_face=self.wireframe and (cache_key is None or cache_key[0]!='ground')
+            if wire_face:
+                uv=self.wire_uvs()
+                texture,key,color,vertex_lights,wrap=0,True,0xffff,None,None
             p=camera(points)
-            if cull:
+            if cull or wire_face:
                 a,b=p[1]-p[0],p[2]-p[0]
                 determinant=(a[1]*b[2]-a[2]*b[1])*p[0,0]+(a[2]*b[0]-a[0]*b[2])*p[0,1]+(a[0]*b[1]-a[1]*b[0])*p[0,2]
-                if determinant<=0: return
+                if wire_face:
+                    if determinant==0: return
+                    light=1. if determinant>0 else WIREFRAME_BACK_LIGHT
+                elif determinant<=0: return
             polygon=clip_polygon([(*point,*tex,float(gain)) for point,tex,gain in zip(p,uv,vertex_lights if vertex_lights is not None else (1,1,1))],lambda a:a[2]-.1)
             polygon=[(RENDER_WIDTH/2+focal*(RENDER_WIDTH/640)*x/z,240-focal*y/z,1/z,u/z,v/z,gain) for x,y,z,u,v,gain in polygon]
             for d in (lambda a:a[0],lambda a:RENDER_WIDTH-a[0],lambda a:a[1],lambda a:480-a[1]):
@@ -144,13 +158,18 @@ class Slug:
         ground=np.array([[-9,-9,0],[9,-9,0],[9,9,0],[-9,9,0]],dtype=float)*self.floor_scale
         ground[:,0]-=5
         ground/=deform
-        # Keep the grass anchored in world space as the ground grows.
+        # Keep the tile anchored in world space as the ground grows.
         uv_offset=(1-self.floor_scale)/2
-        ground_uv=[((u*self.floor_scale+uv_offset)*self.floor_repeat,(v*self.floor_scale+uv_offset)*self.floor_repeat) if self.floor_repeat else atlas_uv(u,v,*GRASS_RECT)
+        tile=(64,self.config.atlas_height-32,32,32) if self.wireframe else GRASS_RECT
+        ground_uv=[((u*self.floor_scale+uv_offset)*self.floor_repeat,(v*self.floor_scale+uv_offset)*self.floor_repeat)
+                   if self.floor_repeat else atlas_uv(u,v,*tile,atlas_height=self.config.atlas_height)
                    for u,v in ((0,0),(1,0),(1,1),(0,1))]
         for face in ((0,1,2),(0,2,3)):
-            emit(ground[list(face)],[ground_uv[i] for i in face],0,False,False,light=self.shade(ground[list(face)]*deform,seconds),wrap=GRASS_RECT if self.floor_repeat else None,cache_key=('ground',face))
+            emit(ground[list(face)],[ground_uv[i] for i in face],0,self.wireframe,False,
+                 light=1. if self.wireframe else self.shade(ground[list(face)]*deform,seconds),
+                 wrap=tile if self.floor_repeat else None,cache_key=('ground',face))
         _,_,faces,uvs=self.meshes[str(lod)]
+        if self.wireframe: uvs=[self.wire_uvs() for _ in faces]
         positions=self.body_positions(seconds,lod)
         gouraud=self.lighting and self.shading=="gouraud"
         vertex_lights=self.vertex_lighting(positions*deform,faces,seconds) if gouraud else np.ones(len(positions))
@@ -166,10 +185,11 @@ class Slug:
             q=1/body_camera[:,2]
             fx,fy=sx[faces],sy[faces]
             area=(fx[:,1]-fx[:,0])*(fy[:,2]-fy[:,0])-(fx[:,2]-fx[:,0])*(fy[:,1]-fy[:,0])
-            for i in np.flatnonzero(area<0):
+            for i in np.flatnonzero(area!=0 if self.wireframe else area<0):
                 vertices=tuple(Vertex(float(sx[v]),float(sy[v]),float(q[v]),float(u*q[v]/q[v]),float(w*q[v]/q[v]),float(vertex_lights[v]))
                                for v,(u,w) in zip(faces[i],uvs[i]))
-                triangles.append(Triangle(vertices,light=1. if gouraud else self.shade(positions[faces[i]]*deform,seconds),gouraud=gouraud,cache_key=('body',lod,int(i),0)))
+                light=(1. if area[i]<0 else WIREFRAME_BACK_LIGHT) if self.wireframe else (1. if gouraud else self.shade(positions[faces[i]]*deform,seconds))
+                triangles.append(Triangle(vertices,color_key=self.wireframe,light=light,gouraud=gouraud,cache_key=('body',lod,int(i),0)))
         else:
             for index,(face,uv) in enumerate(zip(faces,uvs)): emit(positions[face],uv,light=1. if gouraud else self.shade(positions[face]*deform,seconds),vertex_lights=vertex_lights[face] if gouraud else None,cache_key=('body',lod,index))
         appendage_lod=self.appendage_lod
@@ -195,7 +215,7 @@ class Slug:
             else: sp=sp@upper.T+anchor
             for face in sf:
                 points=sp[list(face)]
-                brightness=face_light(points*deform,light_direction=(.2,-.4,.8944),ambient=7/15,diffuse=7/15)
+                brightness=1. if self.wireframe else face_light(points*deform,light_direction=(.2,-.4,.8944),ambient=7/15,diffuse=7/15)
                 emit(points,[(0,0)]*3,None,cull=appendage_lod>20,color=0,light=brightness,cache_key=('stalk',side,appendage_lod,tuple(face)))
             eye_center=upper@np.array([0,0,2.15])+anchor
             # Deform the center with the body but keep the billboard circular
@@ -211,7 +231,14 @@ class Slug:
             if left<rect_right and top<bottom:
                 u0,u1=(left-x0)/(x1-x0),(rect_right-x0)/(x1-x0)
                 v0,v1=(top-y0)/(y1-y0),(bottom-y0)/(y1-y0)
-                u0,v0=atlas_uv(u0,v0,0,128,32,32); u1,v1=atlas_uv(u1,v1,0,128,32,32)
+                if self.wireframe:
+                    # The bottom-right tile lies outside every triangle's UV
+                    # domain and supplies a transparent circular eye outline.
+                    eye_x,eye_y=96,self.config.atlas_height-32
+                    u0,v0=atlas_uv(u0,v0,eye_x,eye_y,32,32,atlas_height=self.config.atlas_height)
+                    u1,v1=atlas_uv(u1,v1,eye_x,eye_y,32,32,atlas_height=self.config.atlas_height)
+                else:
+                    u0,v0=atlas_uv(u0,v0,0,128,32,32); u1,v1=atlas_uv(u1,v1,0,128,32,32)
                 triangles.append(Triangle((Vertex(left,top,q,u0,v0),Vertex(rect_right,top,q,u1,v0),Vertex(left,bottom,q,u0,v1)),0,True,True,cache_key=('eye',side)))
             pupil=self.model['pupil']; pp=np.array(pupil['positions'])
             if appendage_lod<=20:
@@ -241,20 +268,43 @@ class Slug:
             for face in pf:
                 # Solid black is opaque: it needs no color key or texture mask.
                 emit(pp[list(face)],[(0,0)]*3,None,color=0,cache_key=('pupil',side,appendage_lod,tuple(face)))
-        if len(triangles)>MAX_PRIMITIVES: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
+        if self.wireframe:
+            # The FPGA consumes descriptors in order and may stop mid-line.
+            # Protect the character first; the floor is expendable on overload.
+            triangles.sort(key=lambda t: t.cache_key[0]=='ground')
+        if len(triangles)>self.config.capacity: raise ValueError(f'{len(triangles)} visible triangles exceeds hardware capacity; choose a lower --lod or --appendage-lod')
         return triangles
 
+    def wire_uvs(self):
+        height=self.config.atlas_height
+        return tuple(atlas_uv(u,v,0,0,128,height,atlas_height=height) for u,v in ((0,0),(1,0),(0,1)))
+
     def atlas(self,seconds=0.):
+        if self.wireframe:
+            height=self.config.atlas_height
+            y,x=np.indices((height,128))
+            # Six-texel edges; black is color-keyed in wireframe mode.
+            mask=(x<6)|(y<6)|((x/127+y/(height-1))>=1-6/128)
+            eye_y,eye_x=np.indices((32,32))
+            radius=np.hypot(eye_x-15.5,eye_y-15.5)
+            mask[height-32:,96:]=(radius>=13.)&(radius<=14.5)
+            indices=mask.astype('uint8')
+            tile_y,tile_x=np.indices((32,32))
+            # One texel on each side makes a complete square; adjacent tiles
+            # form a two-texel-wide line when repeated.
+            indices[height-32:,64:96]=np.where((tile_x==0)|(tile_x==31)|(tile_y==0)|(tile_y==31),2,0)
+            palette=np.zeros(256,dtype='<u2');palette[1]=0xffff;palette[2]=0x07e0
+            return indices.tobytes(),palette.tobytes()
         return self.eyes.atlas(self.eye_palette(seconds)) if self.eyes is not None else self._original_atlas
 
     def preview(self,path,seconds=0,lod=44,scale=DEFAULT_SCALE):
         import serial_fixtures as reference
         from vibe3d import pack_triangles
-        reference.ATLAS=decode_atlas(*self.atlas(seconds))
+        reference.ATLAS=decode_atlas(*self.atlas(seconds),height=self.config.atlas_height)
         from PIL import Image
         triangles=self.triangles(seconds,lod,scale)
-        scene=prepare_scene(triangles,self.background,fog=self.fog)
-        pixels=reference.raster(pack_triangles(triangles),self.background,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
+        scene=prepare_scene(triangles,self.background,fog=self.fog,config=self.config)
+        pixels=reference.raster(pack_triangles(triangles,config=self.config),self.background,fog_table=scene.fog_table,fog_shift=scene.fog_shift)
         rgb=np.stack((((pixels>>11)&31)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=2).astype('uint8')
         Path(path).parent.mkdir(parents=True,exist_ok=True)
         Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
@@ -277,7 +327,7 @@ def prepare_frame(slug, seconds, lod, scale, base=None, generation=None):
     triangles=slug.triangles(seconds,lod,scale)
     eye_palette=slug.eye_palette(seconds)
     geometry_ms=(time.perf_counter()-started)*1000
-    scene=prepare_scene(triangles,slug.background,fog=slug.fog)
+    scene=prepare_scene(triangles,slug.background,fog=slug.fog,config=slug.config)
     transfer=None; patch_ms=0.
     if generation is not None:
         from frame_codec import prepare_transfer
@@ -346,11 +396,13 @@ def main(argv=None):
     parser.add_argument('--adaptive',action='store_true',help='allow lowering body detail after a budget rejection')
     parser.add_argument('--scale',type=float,default=DEFAULT_SCALE,help='scene size; default .60 leaves scanline headroom'); parser.add_argument('--preview',type=Path)
     parser.add_argument('--time',type=float,default=0,help='animation time for offline preview')
+    parser.add_argument('--wireframe',action='store_true',help='show front edges in white and back edges in grey on black')
+    parser.add_argument('--gpu-config',choices=('80','106'),help='offline preset; live connections auto-detect')
     parser.add_argument('--fog',action=argparse.BooleanOptionalAction,default=False,help='fade distant surfaces toward black using per-pixel inverse depth')
     parser.add_argument('--fog-near',type=float,default=24.,help='camera depth at which fog begins (default 24)')
     parser.add_argument('--fog-far',type=float,default=64.,help='camera depth at which fog reaches black (default 64)')
-    parser.add_argument('--floor-repeat',type=float,default=4.,help='grass repetitions per original 18-unit floor width; 0 disables wrapping (default 4)')
-    parser.add_argument('--floor-scale',type=float,default=1.,help='ground width multiplier; 4 gives a 72-unit floor (default 1)')
+    parser.add_argument('--floor-repeat',type=float,default=4.,help='tile repetitions per original 18-unit floor width; 0 disables wrapping (default 4)')
+    parser.add_argument('--floor-scale',type=float,default=None,help='ground width multiplier; default 1 for textured, 0.55 for wireframe')
     parser.add_argument('--shading',choices=('flat','gouraud'),default='gouraud',help='body shading; default smooth vertex lighting')
     parser.add_argument('--lighting',action=argparse.BooleanOptionalAction,default=True,help='ambient/diffuse lighting on body and ground (default on)')
     parser.add_argument('--light-direction',type=float,nargs=3,metavar=('X','Y','Z'),default=(.6,-.8,1.),help='initial world-space direction toward the light; +X head, +Z up')
@@ -369,8 +421,9 @@ def main(argv=None):
         parser.error('require finite positive fps, scale in (0,1.5], finite duration >=0')
     if args.profile_csv: args.profile=True
     if not math.isfinite(args.eye_light_hz) or args.eye_light_hz<0: parser.error('eye light update rate must be finite and nonnegative')
+    if args.wireframe and args.fog: parser.error('--wireframe cannot be combined with --fog')
     try:
-        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting,floor_scale=args.floor_scale,
+        slug=Slug(lighting=args.lighting,light_direction=args.light_direction,ambient=args.ambient,diffuse=args.diffuse,shading=args.shading,floor_repeat=args.floor_repeat,light_speed=args.light_speed,eye_lighting=args.eye_lighting,floor_scale=args.floor_scale,wireframe=args.wireframe,config=gpu_config(args.gpu_config or 80),
                   fog=Fog(args.fog_near,args.fog_far) if args.fog else None)
     except ValueError as error:
         parser.error(str(error))
@@ -385,7 +438,9 @@ def main(argv=None):
             csv_file=stack.enter_context(args.profile_csv.open('w',newline=''))
             profile_csv=csv.DictWriter(csv_file,fieldnames=PROFILE_COLUMNS,extrasaction='ignore')
             profile_csv.writeheader()
-        if client.get_features()&(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS)!=(FEATURE_COLOR_KEY|FEATURE_RECTANGLE|FEATURE_PREPARED|FEATURE_MATERIAL|FEATURE_ATLAS):
+        required=FEATURE_PREPARED|FEATURE_ATLAS|FEATURE_COLOR_KEY|FEATURE_MATERIAL
+        if not slug.wireframe: required|=FEATURE_RECTANGLE
+        if client.get_features()&required!=required:
             raise RuntimeError('Slug materials require the new bitstream: run make gowin and program the board')
         if slug.lighting and slug.shading=='gouraud' and not client.get_features()&FEATURE_GOURAUD:
             raise RuntimeError('Gouraud shading requires the Gouraud-capable FPGA bitstream; rebuild/program or use --shading flat')
@@ -394,8 +449,11 @@ def main(argv=None):
         if slug.floor_repeat and not client.get_features()&FEATURE_WRAP:
             raise RuntimeError('UV wrapping requires the new FPGA bitstream; rebuild/program or use --floor-repeat 0')
         print('Connected:',client.capabilities,'transport:',client.transport_name)
-        if client.config.atlas_height!=160:
-            raise RuntimeError('The slug demo requires the 80-slot GPU preset with its 128x160 atlas.')
+        if args.gpu_config and gpu_config(args.gpu_config)!=client.config:
+            raise ValueError('GPU preset does not match the FPGA')
+        if client.config.atlas_height!=160 and not slug.wireframe:
+            raise RuntimeError('The textured slug demo requires the 80-slot GPU preset with its 128x160 atlas.')
+        slug.config=client.config
         client.upload_atlas(*slug.atlas())
         eye_updates=EyePaletteUpdates(slug.eyes.palette_start,slug.eye_palette(0),args.eye_light_hz) if slug.eyes is not None else None
         initial_status=client.status(); initial_errors=initial_status['protocol_errors']
