@@ -47,6 +47,15 @@ The cube demo packs up to three 64×64 images into atlas regions and quantizes t
 
 The default preset supports **80 primitives** without reducing resolution, texture quality or depth precision. True dual-port depth storage and a compact distributed colour-delay RAM free two blocks for descriptor storage. All 26 BSRAM blocks are used. See [capacity, compatibility and validation](docs/primitive-capacity.md). Try `python3 tools/terrain_demo.py --port /dev/ttyUSB1 --columns 10 --vertex-colors --profile` with the updated bitstream.
 
+The projected-shadow demo shows a moving cube and pyramid lit by an orbiting point light:
+
+```sh
+python3 tools/shadow_demo.py --port /dev/ttyUSB1 --profile
+python3 tools/shadow_demo.py --preview build/shadow-demo.png --seconds 3
+```
+
+The host projects each object's convex silhouette away from the point light onto a solid floor and submits it as dark geometry. The bright diamond marks the light's position. These hard shadows move with the objects and light; they do not darken textured floors or fall on other objects. The demo supports both GPU presets and uses the existing bitstream. The light and objects are drawn first, then shadows and floor, so overloaded scanlines preferentially lose the floor.
+
 The [rocky tunnel demo](docs/tunnel-demo.md) flies through a textured cave with Gouraud headlamp lighting and distance fog:
 
 ```sh

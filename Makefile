@@ -272,3 +272,10 @@ slug-wireframe: gpu-harness
 	$(PYTHON) sim/test_slug_wireframe.py
 	$(PYTHON) tools/slug_wireframe_fixtures.py --gpu-config $(GPU_CONFIG)
 	build/gpu-$(GPU_CONFIG)/width-640/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-640/slug-wireframe/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-640/slug-wireframe/rtl-test.log
+
+.PHONY: shadow
+shadow: gpu-harness
+	$(PYTHON) sim/test_shadow_demo.py
+	$(PYTHON) tools/shadow_fixtures.py --gpu-config $(GPU_CONFIG)
+	build/gpu-$(GPU_CONFIG)/width-640/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-640/shadow/scene.commands --profile --max-cycles=1960
+
