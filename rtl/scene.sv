@@ -5,7 +5,11 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
 
     input wire clk, reset, frame_start, uart_rx,
     output wire uart_tx,
+`ifdef VIBE3D_GPU_106
+    input wire [11:0] descriptor_address,
+`else
     input wire [10:0] descriptor_address,
+`endif
     input wire renderer_busy,
     output wire [31:0] descriptor_data,
     input wire [8:0] bin_address,
@@ -38,9 +42,17 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     wire [7:0] stream_header_data;
     wire [3:0] stream_error;
     wire stream_read_valid,stream_read_bin,stream_write,stream_write_bin;
+`ifdef VIBE3D_GPU_106
+    wire [11:0] stream_read_address,stream_write_address;
+`else
     wire [10:0] stream_read_address,stream_write_address;
+`endif
     wire [31:0] stream_word_buffer,stream_write_data;
+`ifdef VIBE3D_GPU_106
+    reg [11:0] scan_address;
+`else
     reg [10:0] scan_address;
+`endif
     reg stream_validate,frame_result_ready,frame_replayed;
     reg [3:0] frame_status;
     reg word_last,scan_last_descriptor,scan_bin_phase;
@@ -53,7 +65,11 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     // Descriptor reads have two RAM stages. Bins use the existing texture
     // data register as a delay while streaming, when texture writes are idle.
     wire [31:0] stream_read_data=stream_bin_tags[1] ? {16'd0,texture_data} : descriptor_data;
+`ifdef VIBE3D_GPU_106
+    wire [11:0] front_address=stream_descriptor_grant ? stream_read_address : descriptor_address;
+`else
     wire [10:0] front_address=stream_descriptor_grant ? stream_read_address : descriptor_address;
+`endif
     wire [8:0] front_bin_address=stream_bin_grant ? stream_read_address[8:0] : bin_address;
     always @(posedge clk) begin
         if(reset) begin stream_read_tags<=0;stream_bin_tags<=0;end
@@ -73,12 +89,19 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         .read_ready(stream_read_grant),.read_response(stream_read_response),.read_data(stream_read_data),
         .word_buffer(stream_word_buffer),
         .write_valid(stream_write),.write_bin(stream_write_bin),.write_address(stream_write_address),.write_data(stream_write_data));
-    // Four 512-word banks per scene preserve simple aligned 32-bit accesses
+    // Four or five 512-word banks per scene preserve aligned 32-bit accesses
     // and the original two-clock descriptor read latency.
+`ifdef VIBE3D_GPU_106
+    (* ram_style="block" *) reg [31:0] d00[0:511],d01[0:511],d02[0:511],d03[0:511],d04[0:511];
+    (* ram_style="block" *) reg [31:0] d10[0:511],d11[0:511],d12[0:511],d13[0:511],d14[0:511];
+    reg [31:0] r00,r01,r02,r03,r04,r10,r11,r12,r13,r14;
+    reg [2:0] select0,select1;
+`else
     (* ram_style="block" *) reg [31:0] d00[0:511],d01[0:511],d02[0:511],d03[0:511];
     (* ram_style="block" *) reg [31:0] d10[0:511],d11[0:511],d12[0:511],d13[0:511];
     reg [31:0] r00,r01,r02,r03,r10,r11,r12,r13;
     reg [1:0] select0,select1;
+`endif
     (* ram_style="block" *) reg [15:0] band_masks[0:1023];
     reg [31:0] data0;
     reg [31:0] data1;
@@ -93,33 +116,66 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     wire [9:0] physical_main_bin={active_bank,front_bin_address};
     wire [9:0] physical_back_bin={back_bank,back_bin_address};
     reg upload_write;
+`ifdef VIBE3D_GPU_106
+    reg [11:0] upload_address;
+    reg [11:0] descriptor_base;
+`else
     reg [10:0] upload_address;
     reg [10:0] descriptor_base;
+`endif
     wire memory_write=upload_write;
     wire [31:0] memory_data=stream_word_buffer;
+`ifdef VIBE3D_GPU_106
+    wire [11:0] inactive_address=scan_address;
+    wire [11:0] address0=active_bank ? inactive_address : front_address;
+    wire [11:0] address1=active_bank ? front_address : inactive_address;
+`else
     wire [10:0] inactive_address=scan_address;
     wire [10:0] address0=active_bank ? inactive_address : front_address;
     wire [10:0] address1=active_bank ? front_address : inactive_address;
+`endif
     always @(posedge clk) begin
+`ifdef VIBE3D_GPU_106
+        if(memory_write && !back_bank) case(upload_address[11:9])
+`else
         if(memory_write && !back_bank) case(upload_address[10:9])
+`endif
             0:d00[upload_address[8:0]]<=memory_data;
             1:d01[upload_address[8:0]]<=memory_data;
             2:d02[upload_address[8:0]]<=memory_data;
             3:d03[upload_address[8:0]]<=memory_data;
+`ifdef VIBE3D_GPU_106
+            4:d04[upload_address[8:0]]<=memory_data;
+`endif
             default: begin end
         endcase
+`ifdef VIBE3D_GPU_106
+        if(memory_write && back_bank) case(upload_address[11:9])
+`else
         if(memory_write && back_bank) case(upload_address[10:9])
+`endif
             0:d10[upload_address[8:0]]<=memory_data;
             1:d11[upload_address[8:0]]<=memory_data;
             2:d12[upload_address[8:0]]<=memory_data;
             3:d13[upload_address[8:0]]<=memory_data;
+`ifdef VIBE3D_GPU_106
+            4:d14[upload_address[8:0]]<=memory_data;
+`endif
             default: begin end
         endcase
+`ifdef VIBE3D_GPU_106
+        r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]]; r03<=d03[address0[8:0]]; r04<=d04[address0[8:0]];
+        r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]]; r13<=d13[address1[8:0]]; r14<=d14[address1[8:0]];
+        select0<=address0[11:9]; select1<=address1[11:9];
+        data0<=select0==0 ? r00 : (select0==1 ? r01 : (select0==2 ? r02 : (select0==3 ? r03 : r04)));
+        data1<=select1==0 ? r10 : (select1==1 ? r11 : (select1==2 ? r12 : (select1==3 ? r13 : r14)));
+`else
         r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]]; r03<=d03[address0[8:0]];
         r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]]; r13<=d13[address1[8:0]];
         select0<=address0[10:9]; select1<=address1[10:9];
         data0<=select0==0 ? r00 : (select0==1 ? r01 : (select0==2 ? r02 : r03));
         data1<=select1==0 ? r10 : (select1==1 ? r11 : (select1==2 ? r12 : r13));
+`endif
         if(bin_write) begin
             band_masks[physical_back_bin]<=bin_write_data;
             back_bin_data<=bin_write_data;
@@ -156,7 +212,11 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     wire signed [31:0] checked_c={{3{word_buffer[28]}},word_buffer[28:0]};
     always @(posedge clk) wrap_invalid<= (|(prepared_region[6:0]&wrap_mask_u)) ||
         (|(prepared_region[13:7]&wrap_mask_v)) ||
+`ifdef VIBE3D_GPU_106
+        prepared_region[14];
+`else
         (prepared_region[14] && ((|prepared_region[13:12]) || prepared_region[20:18]<2));
+`endif
 
     reg op_stream;
     reg command_pending;
@@ -179,8 +239,13 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         slot_invalid<=payload_data>1;
         texture_header_invalid<=payload_data==0 || payload_data>(texture_id==1 ? 252/2 : 252) ||
             payload_length!={7'd0,expected_texture_length} ||
+`ifdef VIBE3D_GPU_106
+            texture_offset>=(texture_id==1 ? 256 : 16384) ||
+            texture_end>(texture_id==1 ? 256 : 16384);
+`else
             texture_offset>=(texture_id==1 ? 256 : 20480) ||
             texture_end>(texture_id==1 ? 256 : 20480);
+`endif
     end
     reg building, poisoned;
     reg [6:0] triangle_count;
@@ -246,6 +311,10 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
     reg [8:0] bin_offset;
     reg [15:0] allowed_bin,allowed_low;
     reg allowed_group_before,allowed_group_equal;
+`ifdef VIBE3D_GPU_106
+    wire [8:0] bin_words=triangle_count>64 ? 9'd420 : 9'd240;
+    wire [2:0] bin_group=triangle_count>64 ? bin_offset % 7 : {1'b0,bin_offset[1:0]};
+`else
     wire [8:0] bin_words=triangle_count>64 ? 9'd300 : 9'd240;
     // 16 and 256 are both 1 modulo 5. Small nibble lookups avoid the
     // long constant-divider path while preserving the validation latency.
@@ -262,6 +331,7 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         {1'b0,mod5_nibble(bin_offset[7:4])}+{3'd0,bin_offset[8]};
     wire [3:0] mod5_offset=mod5_sum>=5 ? mod5_sum-4'd5 : mod5_sum;
     wire [2:0] bin_group=triangle_count>64 ? mod5_offset[2:0] : {1'b0,bin_offset[1:0]};
+`endif
     always @(posedge clk) begin
         for(integer i=0;i<16;i=i+1) allowed_low[i]<=triangle_count[3:0]>i;
         allowed_group_before<=triangle_count[6:4]>bin_group;
@@ -327,7 +397,11 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                     reply_data<=0; reply_data[7:0]<=reply_status;
                     case(reply_kind)
                         1: begin
+`ifdef VIBE3D_GPU_106
+                            reply_data[15:8]<=1; reply_data[23:16]<=106; reply_data[31:24]<=1;
+`else
                             reply_data[15:8]<=1; reply_data[23:16]<=80; reply_data[31:24]<=1;
+`endif
                             reply_data[47:32]<=RENDER_WIDTH; reply_data[63:48]<=480;
                             reply_data[95:64]<=BAUD; reply_data[111:96]<=`VIBE3D_LINE_ISSUE_LIMIT;
                             reply_data[127:112]<=2000; reply_length<=16;
@@ -454,7 +528,11 @@ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
                         if(word_index>=2 && word_index<=4) prepared_extra<=prepared_extra || (|word_buffer[31:18]);
                         if(word_index==2) prepared_q<=word_buffer[17:0];
                         if(word_last) begin
+`ifdef VIBE3D_GPU_106
+                            word_index<=0;descriptor_base<=descriptor_base+12'd24;clear_index<=clear_index+1'b1;
+`else
                             word_index<=0;descriptor_base<=descriptor_base+11'd24;clear_index<=clear_index+1'b1;
+`endif
                             if(scan_last_descriptor) begin bin_offset<=0;back_bin_address<=0;state<=SCAN_BIN_READ;end
                             else state<=SCAN_READ;
                         end else begin word_index<=word_index+1'b1;state<=SCAN_READ;end

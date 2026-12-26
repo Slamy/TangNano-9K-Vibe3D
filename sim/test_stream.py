@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from frame_codec import *
+from vibe3d import GPU_80
 from vibe3d import *
 from slug_demo import Slug, prepare_frame, _init_prepare_worker, _prepare_process_frame
 from slug_demo import PreparedFrame, main as slug_main
@@ -159,6 +160,7 @@ class StreamTests(unittest.TestCase):
         def run(fps,pacing,cycles=1000,duration=.08):
             clock=Clock();scene=prepare_scene([])
             class Device:
+                config=GPU_80
                 capabilities={'baud':BAUD};transport_name='stream'
                 def __init__(self,*args,**kwargs): self.generation=0
                 def __enter__(self): return self

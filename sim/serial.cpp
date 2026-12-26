@@ -201,7 +201,10 @@ int main(int argc,char** argv) {
         require(raw[6]==expected,"wrong status command "+std::to_string(command_number)+": got "+std::to_string(raw[6])+" expected "+std::to_string(expected));
         if(expected_generation>=0) require(dut.generation==expected_generation,"wrong generation command "+std::to_string(command_number));
         if(expected_flags>=0) require(raw[1]==0x82 && raw[9]==expected_flags,"wrong staged scene flags");
-        if(expected_count>=0) require(raw[1]==0x82 && raw[10]==expected_count,"replayed draw changed triangle count");
+        if(expected_count>=0) {
+            if(raw[1]==0x81) require(raw[8]==expected_count,"HELLO primitive capacity mismatch");
+            else require(raw[1]==0x82 && raw[10]==expected_count,"replayed draw changed triangle count");
+        }
         if(profile_commands && raw[1]==0x92 && raw[6]==0)
             std::cout<<"ACCEPT prediction=unavailable"<<std::endl;
         if(profile_commands && raw[1]==0x92 && raw[6]==6)

@@ -13,7 +13,11 @@ module renderer #(parameter BUDGET_ONLY=0) (
     input wire [3:0] fog_shift,
     input wire [5:0] fog_address,
     input wire [7:0] fog_data,
+`ifdef VIBE3D_GPU_106
+    output wire [11:0] descriptor_address,
+`else
     output wire [10:0] descriptor_address,
+`endif
     output wire descriptor_read,bin_read,
     input wire [31:0] descriptor,
     output wire [8:0] bin_address,
@@ -61,7 +65,11 @@ module renderer #(parameter BUDGET_ONLY=0) (
     reg [15:0] fetch_mask;
     reg [2:0] fetch_group;
     reg [8:0] band_base;
+`ifdef VIBE3D_GPU_106
+    reg [11:0] fetch_base;
+`else
     reg [10:0] fetch_base;
+`endif
     reg [4:0] fetch_word;
     reg [31:0] fetched_data;
     reg outside_y;
@@ -86,7 +94,11 @@ module renderer #(parameter BUDGET_ONLY=0) (
     assign descriptor_address=fetch_base+fetch_word;
     // Compute the band stride once when accepting a line, before bin reads.
     always @(posedge clk) if(line_start && !busy)
+`ifdef VIBE3D_GPU_106
+        band_base<=large_scene ? {1'b0,line_y[8:3],2'b00}+{2'd0,line_y[8:3],1'b0}+{3'd0,line_y[8:3]} :
+`else
         band_base<=large_scene ? {1'b0,line_y[8:3],2'b00}+{3'd0,line_y[8:3]} :
+`endif
             {1'b0,line_y[8:3],2'b00};
     assign bin_address=band_base+fetch_group;
     // This buffer has no reset value: it is consumed only after a complete
@@ -116,14 +128,26 @@ module renderer #(parameter BUDGET_ONLY=0) (
         end else case(fetch_state)
             PF_SCAN: begin
                 if(fetch_mask==0) begin
+`ifdef VIBE3D_GPU_106
+                    if(fetch_group==(large_scene ? 6 : 3)) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
+`else
                     if(fetch_group==(large_scene ? 4 : 3)) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
+`endif
                     else begin
                         fetch_group<=fetch_group+1'b1;
+`ifdef VIBE3D_GPU_106
+                        fetch_base<=fetch_group==0 ? 12'd384 : (fetch_group==1 ? 12'd768 : (fetch_group==2 ? 12'd1152 : (fetch_group==3 ? 12'd1536 : (fetch_group==4 ? 12'd1920 : 12'd2304))));
+`else
                         fetch_base<=fetch_group==0 ? 11'd384 : (fetch_group==1 ? 11'd768 : (fetch_group==2 ? 11'd1152 : 11'd1536));
+`endif
                         fetch_state<=PF_BIN_WAIT;
                     end
                 end
+`ifdef VIBE3D_GPU_106
+                else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+12'd24; end
+`else
                 else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24; end
+`endif
                 else begin fetch_word<=0; fetch_issuing<=1; fetch_state<=PF_READ; end
             end
             PF_BIN_WAIT: fetch_state<=PF_BIN_SETTLE;
@@ -139,12 +163,20 @@ module renderer #(parameter BUDGET_ONLY=0) (
                     // controlling the wide candidate-mask update at word one.
                     if(fetch_tag3==1 && outside_y) begin
                         fetch_issuing<=0; fetch_mask<=fetch_mask>>1;
+`ifdef VIBE3D_GPU_106
+                        fetch_base<=fetch_base+12'd24; fetch_state<=PF_SCAN;
+`else
                         fetch_base<=fetch_base+11'd24; fetch_state<=PF_SCAN;
+`endif
                     end else if(fetch_tag3==23) fetch_state<=PF_READY;
                 end
             end
             PF_READY: if(take_descriptor) begin
+`ifdef VIBE3D_GPU_106
+                fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+12'd24;
+`else
                 fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24;
+`endif
                 fetch_state<=PF_SCAN;
             end
             default: begin end

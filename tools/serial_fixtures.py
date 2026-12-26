@@ -75,7 +75,7 @@ def raster(records,background=0,dither=True,fog_table=None,fog_shift=12,guard_pa
             ty=((wrap_code>>7)&255)|((tv&255)>>(1+((wrap_code>>18)&7)))
         else:
             tx=np.clip(tu,0,255)//2
-            ty=np.clip(tv,0,255)*5//8
+            ty=np.clip(tv,0,255)*ATLAS.shape[0]//256
         win=mask & (qq>depth)
         colors=np.full((480,RENDER_WIDTH),solid_color,dtype=np.uint32) if solid else ATLAS[ty,tx].astype(np.uint32)
         if record[1]&1 and not vertex_color: win &= colors!=0

@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 
 from frame_codec import transfer_payload
-from vibe3d import FRAME_STREAM,GET_FEATURES,GET_STATUS,WRITE_TEXTURE,atlas_packets,encode_packet
+from vibe3d import FRAME_STREAM,GET_FEATURES,GET_STATUS,WRITE_TEXTURE,atlas_packets,encode_packet,RENDER_WIDTH
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -18,13 +18,15 @@ def render_frames(tunnel, directory, seconds=0, fps=60, duration=0, phase=7, cap
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     first=directory/'frame_000000.png'
     if first.exists():raise FileExistsError(f'refusing to overwrite {first}; choose an empty directory')
-    try:subprocess.run(['make','build/serial_obj/Vserial_harness'],cwd=ROOT,check=True)
+    harness='build/serial_obj/Vserial_harness' if tunnel.config.capacity==80 else f'build/gpu-106/width-{RENDER_WIDTH}/serial_obj/Vserial_harness'
+    target=['make','build/serial_obj/Vserial_harness'] if tunnel.config.capacity==80 else ['make','gpu-harness','GPU_CONFIG=106',f'RENDER_WIDTH={RENDER_WIDTH}']
+    try:subprocess.run(target,cwd=ROOT,check=True)
     except FileNotFoundError as error:raise RuntimeError('make is required to build the Verilator harness') from error
     except subprocess.CalledProcessError as error:raise RuntimeError('failed to build the Verilator harness; see build/serial_compile.log') from error
     index=0;scene_index=0;generation=0;base=None;sequence=0;interrupted=False
     with tempfile.TemporaryDirectory(prefix='vibe3d-scanout-') as temp:
         dump=Path(temp)/'scanout.ppm'
-        command=[str(ROOT/'build/serial_obj/Vserial_harness'),str(phase),'-',
+        command=[str(ROOT/harness),str(phase),'-',
                  '--capture-mode',f'--dump-path={dump}']
         if capture=='video':command.append('--all-scanouts')
         with subprocess.Popen(command,cwd=ROOT,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
@@ -63,7 +65,7 @@ def render_frames(tunnel, directory, seconds=0, fps=60, duration=0, phase=7, cap
                 send(GET_FEATURES)
                 if not tunnel.solid:
                     print('Uploading atlas to the simulated FPGA...',flush=True)
-                    for packet in atlas_packets(*tunnel.atlas()):send(WRITE_TEXTURE,packet)
+                    for packet in atlas_packets(*tunnel.atlas(tunnel.config.atlas_height),config=tunnel.config):send(WRITE_TEXTURE,packet)
                 while not duration or scene_index/fps<duration:
                     path=directory/f'frame_{index:06d}.png'
                     if path.exists():raise FileExistsError(f'refusing to overwrite {path}; choose an empty directory')

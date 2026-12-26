@@ -13,7 +13,7 @@ import time
 
 from frame_codec import prepare_transfer, transfer_payload
 from vibe3d import (BAUD, RENDER_WIDTH, Client, DeviceError, PreparedScene,
-                    Triangle, Vertex, encode_packet, FRAME_STREAM, prepare_scene)
+                    Triangle, Vertex, encode_packet, FRAME_STREAM, prepare_scene, GPU_80, gpu_config)
 
 PERIOD = 12.
 BACKGROUND = 0x0843
@@ -35,7 +35,7 @@ def surface(x,z,seconds):
 
 
 class Terrain:
-    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE,vertex_colors=False,columns=8):
+    def __init__(self,solid=False,shading='gouraud',scale=DEFAULT_SCALE,vertex_colors=False,columns=8,config=GPU_80):
         if columns not in (8,10): raise ValueError('columns must be 8 (64 triangles) or 10 (80 triangles)')
         self.columns=columns
         if shading not in ('flat','gouraud'): raise ValueError('invalid shading')
@@ -43,7 +43,7 @@ class Terrain:
         if vertex_colors and (solid or shading!='gouraud'):
             raise ValueError('vertex colors require Gouraud shading and cannot combine with --solid')
         self.vertex_colors=vertex_colors
-        self.colors=struct.unpack('<256H',self.atlas()[1]) if vertex_colors else None
+        self.set_config(config)
         self.solid=solid;self.shading=shading;self.scale=scale
         self.grid=tuple((-4+8*i/columns,j*1.5-3) for j in range(5) for i in range(columns+1))
         self.faces=tuple(face for j in range(4) for i in range(columns)
@@ -57,6 +57,10 @@ class Terrain:
         # Fit in HDMI display pixels; the optional 256-sample mode repeats X
         # samples and must retain the same projected aspect ratio.
         self.focal=min(576/(max(xs)-min(xs)),416/(max(ys)-min(ys)))*scale
+
+    def set_config(self,config):
+        self.config=gpu_config(config)
+        self.colors=struct.unpack('<256H',self.atlas(self.config.atlas_height)[1]) if self.vertex_colors else None
 
     @staticmethod
     def camera(x,h,z):
@@ -79,11 +83,11 @@ class Terrain:
             cx,cy,depth=self.camera(x,h,z)
             points.append((x,h,z))
             # A row-colour atlas makes height continuous across shared edges.
-            v=(.5+(h+.5)*159)/160
+            v=(.5+(h+.5)*(self.config.atlas_height-1))/self.config.atlas_height
             vertices.append(Vertex((320+self.focal*(cx/depth-self.center[0]))*RENDER_WIDTH/640,
                                    240-self.focal*(cy/depth-self.center[1]),
                                    1/depth,.5,v,gain,
-                                   self.colors[max(0,min(159,round((h+.5)*159)))] if self.vertex_colors else None))
+                                   self.colors[max(0,min(self.config.atlas_height-1,round((h+.5)*(self.config.atlas_height-1))))] if self.vertex_colors else None))
         triangles=[]
         for index,face in enumerate(self.faces):
             gain=1.
@@ -98,16 +102,16 @@ class Terrain:
         return triangles
 
     @staticmethod
-    def atlas():
+    def atlas(height=160):
         stops=((0,(12,48,75)),(.35,(15,100,95)),(.65,(93,172,78)),(1,(236,202,105)))
         colors=[]
-        for row in range(160):
-            t=row/159
+        for row in range(height):
+            t=row/(height-1)
             for (lo,a),(hi,b) in zip(stops,stops[1:]):
                 if t<=hi:
                     rgb=[round(x+(y-x)*(t-lo)/(hi-lo)) for x,y in zip(a,b)]
                     colors.append(((rgb[0]>>3)<<11)|((rgb[1]>>2)<<5)|(rgb[2]>>3));break
-        return b''.join(bytes([row])*128 for row in range(160)),struct.pack('<256H',*(colors+[0]*96))
+        return b''.join(bytes([row])*128 for row in range(height)),struct.pack('<256H',*(colors+[0]*(256-height)))
 
     def preview(self,path,seconds=0,dither=True):
         import numpy as np
@@ -115,8 +119,8 @@ class Terrain:
         import serial_fixtures as reference
         from atlas import decode
         from vibe3d import pack_triangles
-        reference.ATLAS=decode(*self.atlas())
-        pixels=reference.raster(pack_triangles(self.triangles(seconds)),BACKGROUND,dither=dither)
+        reference.ATLAS=decode(*self.atlas(self.config.atlas_height),height=self.config.atlas_height)
+        pixels=reference.raster(pack_triangles(self.triangles(seconds),config=self.config),BACKGROUND,dither=dither)
         rgb=np.stack(((pixels>>11)*255//31,((pixels>>5)&63)*255//63,(pixels&31)*255//31),axis=-1).astype('uint8')
         path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
         Image.fromarray(rgb).resize((640,480),Image.Resampling.NEAREST).save(path)
@@ -133,7 +137,7 @@ class Frame:
 
 def prepare_frame(terrain,seconds,base=None,generation=None):
     started=time.perf_counter();cpu=time.process_time()
-    scene=prepare_scene(terrain.triangles(seconds),BACKGROUND)
+    scene=prepare_scene(terrain.triangles(seconds),BACKGROUND,config=terrain.config)
     transfer=None if generation is None else prepare_transfer(scene,base,generation)
     return Frame(scene,seconds,(time.perf_counter()-started)*1000,
                  (time.process_time()-cpu)*1000,transfer)
@@ -177,6 +181,7 @@ def main(argv=None):
     p.add_argument('--port');p.add_argument('--baud',type=int,default=BAUD)
     p.add_argument('--fps',type=float,default=60);p.add_argument('--duration',type=float,default=0)
     p.add_argument('--profile',action='store_true');p.add_argument('--preview',type=Path)
+    p.add_argument('--gpu-config',choices=('80','106'),help='offline preset; live connections auto-detect')
     p.add_argument('--seconds',type=float,default=0);p.add_argument('--solid',action='store_true')
     p.add_argument('--vertex-colors',action='store_true',help='untextured RGB vertex gradients; requires the vertex-colour bitstream')
     p.add_argument('--shading',choices=('gouraud','flat'),default='gouraud')
@@ -188,17 +193,20 @@ def main(argv=None):
         p.error('require positive baud/fps, finite seconds and finite duration >=0')
     try: terrain=Terrain(args.solid,args.shading,args.scale,args.vertex_colors,args.columns)
     except ValueError as error: p.error(str(error))
+    terrain.set_config(gpu_config(args.gpu_config or 80))
     if args.preview_no_dither and not args.preview: p.error('--preview-no-dither requires --preview')
     if args.preview:
         terrain.preview(args.preview,args.seconds,not args.preview_no_dither);print(f'Wrote {args.preview}');return
     if args.benchmark: benchmark(terrain);return
     with Client(args.port,args.baud) as client:
+        if args.gpu_config and gpu_config(args.gpu_config)!=client.config: raise ValueError('GPU preset does not match FPGA')
+        terrain.set_config(client.config)
         # Check material/shading support before uploading the atlas.
         first=prepare_frame(terrain,args.seconds)
         if client.get_features()&first.scene.features!=first.scene.features:
             raise RuntimeError('Terrain requires prepared materials, atlas and selected shading support; update the FPGA bitstream')
-        print('Connected:',client.capabilities,'transport:',client.transport_name)
-        if not terrain.solid and not terrain.vertex_colors: client.upload_atlas(*terrain.atlas())
+        print('Connected:',client.capabilities,'GPU preset:',client.config.capacity,'transport:',client.transport_name)
+        if not terrain.solid and not terrain.vertex_colors: client.upload_atlas(*terrain.atlas(terrain.config.atlas_height))
         initial=client.status();stream=client.transport_name=='stream'
         start=last=time.monotonic();frames=0;pending=None;samples=[];period=1/args.fps
         # Spawn keeps preparation independent of serial I/O and avoids passing

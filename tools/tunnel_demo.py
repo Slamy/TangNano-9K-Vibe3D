@@ -14,9 +14,9 @@ import time
 from demo_timing import uses_ack_pacing, usb_latency_timer
 from frame_codec import prepare_transfer, transfer_payload
 from serial_demo import clip_polygon
-from vibe3d import (BAUD, RENDER_WIDTH, MAX_PRIMITIVES, Client, Fog, PreparedScene,
+from vibe3d import (BAUD, RENDER_WIDTH, Client, Fog, PreparedScene,
                     Triangle, Vertex, FRAME_STREAM, encode_packet, prepare_scene, guard_band_order,
-                    FEATURE_HOMOGENEOUS, prepare_record)
+                    FEATURE_HOMOGENEOUS, prepare_record, GPU_80, gpu_config)
 
 BACKGROUND = 0
 SOLID_GREY = 0xbdf7
@@ -59,11 +59,12 @@ def parse_background(value):
 
 
 class Tunnel:
-    def __init__(self, speed=SPEED, segments=CELLS, fog=True, guard_band=True, homogeneous=False, solid=False, gouraud=True, background=BACKGROUND):
+    def __init__(self, speed=SPEED, segments=CELLS, fog=True, guard_band=True, homogeneous=False, solid=False, gouraud=True, background=BACKGROUND, config=GPU_80):
         if not math.isfinite(speed) or not 0 < speed <= 20:
             raise ValueError('speed must be finite in (0,20]')
         if segments not in (3, 4): raise ValueError('segments must be 3 or 4')
         if not isinstance(background,int) or not 0<=background<=65535: raise ValueError('background must be RGB565')
+        self.config = gpu_config(config)
         self.speed = speed
         self.segments = segments
         self.spacing = 18./segments
@@ -161,13 +162,13 @@ class Tunnel:
                                    for x, y, q, uq, vq, gain in points)
                         triangles.append(Triangle(vs, **lighting, **material,
                                                   cache_key=('tunnel', first+k, j, half, fan)))
-        if len(triangles) > MAX_PRIMITIVES:
-            raise ValueError(f'clipped tunnel exceeds {MAX_PRIMITIVES} primitives')
+        if len(triangles) > self.config.capacity:
+            raise ValueError(f'clipped tunnel exceeds {self.config.capacity} primitives')
         return (triangles,near_faces) if return_faces else triangles
 
     @staticmethod
-    @lru_cache(maxsize=1)
-    def atlas():
+    @lru_cache(maxsize=2)
+    def atlas(height=160):
         import numpy as np
         from PIL import Image
         from atlas import encode, rgb565
@@ -196,9 +197,9 @@ class Tunnel:
         value = (163*variation+grain)*bevel
         value = np.where(edge < .38, value*.35, value)
         rgb = np.stack((value*1.12, value*.96, value*.79), axis=-1).clip(0, 255).astype('uint8')
-        colors = np.zeros((160, 128), dtype=np.uint16)
+        colors = np.zeros((height, 128), dtype=np.uint16)
         colors[:128] = rgb565(Image.fromarray(rgb).quantize(colors=128, dither=Image.Dither.NONE))
-        return encode(colors)
+        return encode(colors,height)
 
     def image(self, seconds=0):
         import numpy as np
@@ -206,14 +207,14 @@ class Tunnel:
         import serial_fixtures as reference
         from atlas import decode
         from vibe3d import pack_triangles
-        reference.ATLAS = decode(*self.atlas())
+        reference.ATLAS = decode(*self.atlas(self.config.atlas_height),height=self.config.atlas_height)
         triangles = self.triangles(seconds)
         if self.segments==4:
             empty=Vertex(0,0,.001)
             triangles.extend(Triangle((empty,empty,empty),texture=None,color=0,cache_key=('tunnel-empty',i))
                              for i in range(max(0,65-len(triangles))))
         scene=prepare_frame(self,seconds).scene
-        raw=pack_triangles(triangles)
+        raw=pack_triangles(triangles,config=self.config)
         from homogeneous_reference import render_tunnel
         pixels=render_tunnel(scene,triangles,raw,reference.ATLAS)
         rgb = np.stack(((pixels >> 11)*255//31, ((pixels >> 5) & 63)*255//63,
@@ -311,11 +312,11 @@ def prepare_frame(tunnel, seconds, base=None, generation=None):
             records.append(descriptor);keys.append(triangle.cache_key)
         if removed and tunnel.segments==4:
             if empty_record is None:
-                empty_record=prepare_scene([Triangle((empty,empty,empty),texture=None,color=0)]).records[0]
+                empty_record=prepare_scene([Triangle((empty,empty,empty),texture=None,color=0)],config=tunnel.config).records[0]
             while len(records)<65:
                 keys.append(('homogeneous-empty',len(records)));records.append(empty_record)
         return tuple(records),tuple(keys),FEATURE_HOMOGENEOUS if removed else 0
-    scene=prepare_scene(triangles,tunnel.background,fog=tunnel.fog,_record_builder=build_records)
+    scene=prepare_scene(triangles,tunnel.background,fog=tunnel.fog,_record_builder=build_records,config=tunnel.config)
     visible-=removed
     transfer = None if generation is None else prepare_transfer(scene, base, generation)
     return Frame(scene, seconds, (time.perf_counter()-started)*1000,
@@ -353,7 +354,7 @@ def benchmark(tunnel, fps=60):
         frame = prepare_frame(tunnel, seconds, base, i)
         sizes.append(len(encode_packet(FRAME_STREAM, i, transfer_payload(frame.transfer)))+1)
         times.append(frame.prepare_ms); counts.append(len(frame.scene.records)); visible.append(frame.visible_primitives)
-        costs.append((budget_bound(pack_triangles(tunnel.triangles(seconds))), seconds))
+        costs.append((budget_bound(pack_triangles(tunnel.triangles(seconds),config=tunnel.config)), seconds))
         base = frame.scene
     report = dict(frames=720, min_primitives=min(counts), max_primitives=max(counts),
                   min_visible_primitives=min(visible), max_visible_primitives=max(visible),
@@ -397,6 +398,7 @@ def main(argv=None):
     p.add_argument('--background', type=parse_background, default=BACKGROUND, metavar='COLOR',
                    help='background colour name or #RRGGBB (default: black)')
     p.add_argument('--profile', action='store_true')
+    p.add_argument('--gpu-config',choices=('80','106'),help='offline preset; live connections auto-detect')
     p.add_argument('--transport', choices=('auto', 'stream'), default='auto')
     p.add_argument('--preview', type=Path, help='save a still image, or a two-second .gif, without a board')
     p.add_argument('--frames', type=Path, metavar='DIRECTORY',
@@ -418,7 +420,7 @@ def main(argv=None):
         p.error('--verilator requires --frames')
     if args.verilator and args.baud!=BAUD:
         p.error('Verilator capture uses 3 Mbaud frame-stream transport')
-    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous, solid=args.solid, gouraud=args.gouraud, background=args.background)
+    try: tunnel = Tunnel(args.speed, args.segments, fog=args.fog, guard_band=args.guard_band, homogeneous=args.homogeneous, solid=args.solid, gouraud=args.gouraud, background=args.background, config=gpu_config(args.gpu_config or 80))
     except ValueError as error: p.error(str(error))
     if args.preview:
         tunnel.preview(args.preview, args.seconds); print(f'Wrote {args.preview}'); return
@@ -432,6 +434,8 @@ def main(argv=None):
         return
     if args.benchmark: benchmark(tunnel, args.fps); return
     with Client(args.port, args.baud, transport=args.transport) as client:
+        if args.gpu_config and gpu_config(args.gpu_config)!=client.config: raise ValueError('GPU preset does not match FPGA')
+        tunnel.config=client.config
         if tunnel.homogeneous and (client.transport_name!='stream' or not client.get_features()&FEATURE_HOMOGENEOUS):
             tunnel.homogeneous=False
             print('Homogeneous edges unavailable; using clipped triangles.')
@@ -441,14 +445,14 @@ def main(argv=None):
             raise RuntimeError(f'Tunnel clipping requires a {required}-primitive bitstream; rebuild/program the FPGA')
         if client.get_features() & first.scene.features != first.scene.features:
             raise RuntimeError('Tunnel requires atlas wrapping and Gouraud lighting; update the FPGA bitstream')
-        print('Connected:', client.capabilities, 'transport:', client.transport_name,
+        print('Connected:', client.capabilities, 'GPU preset:', client.config.capacity, 'transport:', client.transport_name,
               'homogeneous edges:', 'on' if tunnel.homogeneous else 'off')
         if args.profile:
             port = getattr(getattr(client, 'serial', None), 'port', args.port)
             latency = usb_latency_timer(port)
             if latency is not None:
                 print(f'USB serial latency timer: {latency} ms (driver setting; read only)')
-        if not tunnel.solid: client.upload_atlas(*tunnel.atlas())
+        if not tunnel.solid: client.upload_atlas(*tunnel.atlas(tunnel.config.atlas_height))
         initial = client.status(); stream = client.transport_name == 'stream'
         if args.profile:
             print(f'Peak before first tunnel frame: {initial["measured_max"]}/2000 clocks '

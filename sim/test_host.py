@@ -44,7 +44,7 @@ class ProtocolTests(unittest.TestCase):
             def write(self,packet):
                 if packet!=b'\0' and self.ready:
                     op,seq,body=decode_packet(packet[1:])
-                    hello=bytes((0,1,64,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
+                    hello=bytes((0,1,80,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
                     self.data.extend(encode_packet(op|128,seq,hello))
                 return len(packet)
             def read(self,n):
@@ -58,7 +58,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(port.opened,0)
         self.assertEqual(port.closed,1)
     def test_startup_hello_reopens_once_after_timeout(self):
-        hello=bytes((0,1,64,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
+        hello=bytes((0,1,80,1))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1960,2000)
         serial_port=Mock()
         with patch.dict(sys.modules,{'serial':Mock(Serial=Mock(return_value=serial_port))}):
             with patch.object(Client,'command',side_effect=(TimeoutError('first open'),hello)) as command:
@@ -86,7 +86,7 @@ class ProtocolTests(unittest.TestCase):
     def test_client_hello_atlas_and_legacy_firmware(self):
         for count,features in ((1,31),(3,15)):
             serial_port=Mock()
-            hello=bytes((0,1,64,count))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1800,2000)
+            hello=bytes((0,1,80,count))+struct.pack('<HHIHH',RENDER_WIDTH,480,BAUD,1800,2000)
             with patch.dict(sys.modules,{'serial':Mock(Serial=Mock(return_value=serial_port))}):
                 with patch.object(Client,'command',side_effect=(hello,b'\0'+struct.pack('<H',features))):
                     with Client('test') as client:

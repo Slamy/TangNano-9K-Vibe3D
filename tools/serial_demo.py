@@ -35,7 +35,7 @@ def clip_polygon(points, distance):
     return result
 
 
-def cube(seconds,lighting=False,materials="textured"):
+def cube(seconds,lighting=False,materials="textured",atlas_height=160):
     ax = seconds * 2 * math.pi / (512 / 59.94006)
     ay = 3 * ax
     sx, cx, sy, cy = math.sin(ax), math.cos(ax), math.sin(ay), math.cos(ay)
@@ -51,7 +51,7 @@ def cube(seconds,lighting=False,materials="textured"):
         solid=materials=="solid" or (materials=="mixed" and face%2==0)
         color=(0xf800,0x07e0,0x001f,0xffe0,0xf81f,0x07ff)[face]
         polygon = [
-            (*points[i], *diagnostic_uv(*uv,face%3)) for i, uv in zip(quad, ((0, 0), (1, 0), (1, 1), (0, 1)))
+            (*points[i], *diagnostic_uv(*uv,face%3,atlas_height=atlas_height)) for i, uv in zip(quad, ((0, 0), (1, 0), (1, 1), (0, 1)))
         ]
         polygon = clip_polygon(polygon, lambda p: p[2] - 0.1)
         if len(polygon) < 3:
@@ -134,7 +134,7 @@ def main(argv=None):
     with Client(args.port, args.baud, transport=args.transport) as client:
         stream = client.transport_name == 'stream'
         ack_paced = uses_ack_pacing(args.fps, stream, args.pacing)
-        print("Connected:", client.capabilities, 'transport:', client.transport_name)
+        print("Connected:", client.capabilities, 'GPU preset:', client.config.capacity, 'transport:', client.transport_name)
         if args.profile: print('Pacing:', 'VBlank ACK' if ack_paced else 'host timer')
         diagnostics = [
             int(s, 16)
@@ -151,7 +151,7 @@ def main(argv=None):
                 )
             )
             import numpy as np
-            if slot==0: colors=np.zeros((160,128),dtype=np.uint16)
+            if slot==0: colors=np.zeros((client.config.atlas_height,128),dtype=np.uint16)
             x,y=(slot%2)*64,(slot//2)*64
             colors[y:y+64,x:x+64]=np.frombuffer(data,dtype='<u2').reshape(64,64)
         # Quantize user images together on the host when they exceed 256 colours.
@@ -159,7 +159,7 @@ def main(argv=None):
         rgb=np.stack(((colors>>11)*255//31,((colors>>5)&63)*255//63,(colors&31)*255//31),axis=-1).astype(np.uint8)
         from atlas import rgb565
         if len(np.unique(colors))>256: colors=rgb565(Image.fromarray(rgb).quantize(colors=256,dither=Image.Dither.NONE))
-        client.upload_atlas(*encode_atlas(colors))
+        client.upload_atlas(*encode_atlas(colors,client.config.atlas_height))
         initial_errors = client.status()['protocol_errors']
         start = time.monotonic()
         last_report = start
@@ -170,7 +170,7 @@ def main(argv=None):
                 frame_start = time.monotonic()
                 preparing = time.perf_counter()
                 cpu = time.thread_time()
-                scene = prepare_scene(cube(frame_start - start, args.lighting, args.materials))
+                scene = prepare_scene(cube(frame_start - start, args.lighting, args.materials,client.config.atlas_height),config=client.config)
                 prepare_ms = (time.perf_counter() - preparing) * 1000
                 prepare_cpu_ms = (time.thread_time() - cpu) * 1000
                 try:

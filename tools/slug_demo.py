@@ -394,6 +394,8 @@ def main(argv=None):
         if slug.floor_repeat and not client.get_features()&FEATURE_WRAP:
             raise RuntimeError('UV wrapping requires the new FPGA bitstream; rebuild/program or use --floor-repeat 0')
         print('Connected:',client.capabilities,'transport:',client.transport_name)
+        if client.config.atlas_height!=160:
+            raise RuntimeError('The slug demo requires the 80-slot GPU preset with its 128x160 atlas.')
         client.upload_atlas(*slug.atlas())
         eye_updates=EyePaletteUpdates(slug.eyes.palette_start,slug.eye_palette(0),args.eye_light_hz) if slug.eyes is not None else None
         initial_status=client.status(); initial_errors=initial_status['protocol_errors']

@@ -1,7 +1,7 @@
 """Lossless frame patches against immutable displayed descriptors (no serial I/O)."""
 from dataclasses import dataclass
 import struct
-from vibe3d import FEATURE_HOMOGENEOUS
+from vibe3d import FEATURE_HOMOGENEOUS, GPU_80, gpu_config
 
 ZERO_RECORD=bytes(96)
 ZERO_BINS=bytes(480)
@@ -60,16 +60,18 @@ def unpatch_words(data, cursor, base):
 
 
 def bins_image(scene):
-    words=300 if len(scene.records)>64 else 240
+    config=getattr(scene,'config',GPU_80)
+    words=60*(config.large_bin_groups if len(scene.records)>64 else 4)
     data=bytearray(words*2);covered=0
     for p in scene.bins:
-        if len(p)<2: raise ValueError('short bin packet')
-        offset,count=p[:2]
-        if not 1<=count<=127 or offset+count>words or len(p)!=2+2*count:
+        header=2 if config==GPU_80 else 3
+        if len(p)<header: raise ValueError('short bin packet')
+        offset,count=(p[0],p[1]) if header==2 else struct.unpack_from('<HB',p)
+        if not 1<=count<=127 or offset+count>words or len(p)!=header+2*count:
             raise ValueError('invalid bin packet')
         mask=((1<<count)-1)<<offset
         if covered&mask: raise ValueError('overlapping bin packets')
-        data[offset*2:(offset+count)*2]=p[2:];covered|=mask
+        data[offset*2:(offset+count)*2]=p[header:];covered|=mask
     if covered!=(1<<words)-1: raise ValueError(f'frame requires all {words} bin words')
     return bytes(data)
 
@@ -88,11 +90,11 @@ class PreparedTransfer:
 
 
 def requires_keyframe(scene,base):
-    return base is None or ((len(scene.records)>64)!=(len(base.records)>64))
+    return base is None or getattr(scene,'config',GPU_80)!=getattr(base,'config',GPU_80) or ((len(scene.records)>64)!=(len(base.records)>64))
 
 
 def prepare_transfer(scene, base, generation):
-    if len(scene.records)>80 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
+    if len(scene.records)>getattr(scene,'config',GPU_80).capacity or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
     if requires_keyframe(scene,base): base=None
     lookup={key:i for i,key in enumerate(scene_keys(base))} if base is not None else {}
     out=bytearray()
@@ -100,7 +102,7 @@ def prepare_transfer(scene, base, generation):
         source=lookup.get(key,128)
         out.append(source)
         out.extend(patch_words(record,base.records[source] if source!=128 else ZERO_RECORD))
-    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else bytes(600 if len(scene.records)>64 else 480)))
+    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else bytes(120*(scene.config.large_bin_groups if len(scene.records)>64 else 4))))
     return PreparedTransfer(scene,bytes(out),generation,base is None)
 
 
@@ -118,14 +120,15 @@ def transfer_payload(transfer):
                        0 if transfer.keyframe else transfer.base_generation,(transfer.base_generation+1)&65535)+(bytes([shift])+table if table is not None else b'')+transfer.body
 
 
-def decode_transfer(payload, base, generation):
+def decode_transfer(payload, base, generation, config=GPU_80):
+    config=gpu_config(config)
     if len(payload)<8: raise ValueError('short frame header')
     flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
-    if flags>15 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+    if flags>15 or count>config.capacity or target!=(generation+1)&65535: raise ValueError('invalid frame header')
     keyframe=bool(flags&1)
     fogged=bool(flags&2)
     if (keyframe and bgen!=0) or (not keyframe and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')
-    if not keyframe and ((count>64)!=(len(base.records)>64)): raise ValueError('wrong bin stride baseline')
+    if not keyframe and (getattr(base,'config',GPU_80)!=config or ((count>64)!=(len(base.records)>64))): raise ValueError('wrong bin stride baseline')
     cursor=8; records=[]
     if fogged:
         if len(payload)<73 or payload[8]>12 or any(x>128 for x in payload[9:73]): raise ValueError('invalid fog table')
@@ -137,6 +140,6 @@ def decode_transfer(payload, base, generation):
         elif keyframe or source>=len(base.records): raise ValueError('invalid source descriptor')
         else: original=base.records[source]
         record,cursor=unpatch_words(payload,cursor,original);records.append(record)
-    bins,cursor=unpatch_words(payload,cursor,bytes(600 if count>64 else 480) if keyframe else bins_image(base))
+    bins,cursor=unpatch_words(payload,cursor,bytes(120*(config.large_bin_groups if count>64 else 4)) if keyframe else bins_image(base))
     if cursor!=len(payload): raise ValueError('trailing frame data')
     return tuple(records),bins,bg,target

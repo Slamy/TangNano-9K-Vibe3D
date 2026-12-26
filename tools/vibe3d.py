@@ -29,9 +29,26 @@ FEATURE_PIXEL_FOG = 8192
 FEATURE_FOG_DITHER = 16384
 FEATURE_HOMOGENEOUS = 32768
 MAX_PRIMITIVES = 80
+@dataclass(frozen=True)
+class GPUConfig:
+    capacity: int
+    atlas_height: int
+    large_bin_groups: int
+    max_frame_payload: int
+
+GPU_80 = GPUConfig(80, 160, 5, 10240)
+GPU_106 = GPUConfig(106, 128, 7, 13312)
+GPU_CONFIGS = {80: GPU_80, 106: GPU_106}
+
+def gpu_config(value=80):
+    if isinstance(value, GPUConfig) and GPU_CONFIGS.get(value.capacity) == value:
+        return value
+    try: return GPU_CONFIGS[int(value)]
+    except (ValueError, TypeError, KeyError): raise ValueError('GPU configuration must be 80 or 106') from None
+
 NO_COST_PREDICTION = 65535
 FRAME_STREAM = 0x16
-MAX_FRAME_PAYLOAD = 10240
+MAX_FRAME_PAYLOAD = 13312
 DRAW_PREPARED = 0x14
 WRITE_BINS = 0x15
 BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
@@ -217,13 +234,13 @@ def _gouraud_plane(points, gains):
     return origin,gradients
 
 
-def _wrap_code(region):
+def _wrap_code(region, config=GPU_80):
     if not isinstance(region,(tuple,list)) or len(region)!=4 or any(not isinstance(n,int) for n in region):
         raise ValueError('wrap needs integer atlas x, y, width, height')
     x,y,w,h=region
-    if not (0<=x<128 and 0<=y<160 and 1<=w<=128 and 1<=h<=128):
+    if not (0<=x<128 and 0<=y<config.atlas_height and 1<=w<=128 and 1<=h<=128):
         raise ValueError('wrap region is outside the atlas')
-    if w&(w-1) or h&(h-1) or x%w or y%h or x+w>128 or y+h>160:
+    if w&(w-1) or h&(h-1) or x%w or y%h or x+w>128 or y+h>config.atlas_height:
         raise ValueError('wrap region must be power-of-two sized, aligned and inside the atlas')
     return x|(y<<7)|((8-w.bit_length())<<15)|((8-h.bit_length())<<18)
 
@@ -308,9 +325,10 @@ def guard_band_order(points, *, edge_padding=0):
     return tuple(points[(i+j)%3] for j in range(3))
 
 
-def pack_triangles(triangles: list[Triangle], *, return_scale=False):
-    if len(triangles) > MAX_PRIMITIVES:
-        raise ValueError('at most 80 triangles after clipping')
+def pack_triangles(triangles: list[Triangle], *, return_scale=False, config=GPU_80):
+    config=gpu_config(config)
+    if len(triangles) > config.capacity:
+        raise ValueError(f'at most {config.capacity} triangles after clipping')
     if not triangles:
         return ([], 262144.) if return_scale else []
     vertices = [v for t in triangles for v in t.vertices]
@@ -323,7 +341,7 @@ def pack_triangles(triangles: list[Triangle], *, return_scale=False):
         code=None
         if triangle.wrap is not None:
             if triangle.texture is None: raise ValueError('solid materials cannot wrap UVs')
-            code=_wrap_code(triangle.wrap)
+            code=_wrap_code(triangle.wrap,config)
             # Removing whole periods preserves wrapping and handles negative
             # coordinates using the existing unsigned homogeneous attributes.
             bu,bv=math.floor(min(u for u,v in coords)),math.floor(min(v for u,v in coords))
@@ -547,10 +565,11 @@ def prepare_records(records):
     return tuple(prepare_record(record) for record in records)
 
 
-def prepare_bins(records):
+def prepare_bins(records, config=GPU_80):
     """Sixty bands, preserving the four-group wire format up to 64 slots."""
-    if len(records)>MAX_PRIMITIVES: raise ValueError('at most 80 descriptors')
-    groups=5 if len(records)>64 else 4
+    config=gpu_config(config)
+    if len(records)>config.capacity: raise ValueError(f'at most {config.capacity} descriptors')
+    groups=config.large_bin_groups if len(records)>64 else 4
     masks=[0]*(60*groups)
     for index,record in enumerate(records):
         lo,hi=struct.unpack_from('<HH',record)
@@ -563,9 +582,10 @@ def prepare_bins(records):
     return struct.pack('<%dH'%len(masks),*masks)
 
 
-def bin_packets(records):
-    data=prepare_bins(records)
-    return [bytes((offset//2,len(data[offset:offset+254])//2))+data[offset:offset+254]
+def bin_packets(records, config=GPU_80):
+    config=gpu_config(config)
+    data=prepare_bins(records,config)
+    return [(bytes((offset//2,len(data[offset:offset+254])//2)) if config==GPU_80 else struct.pack('<HB',offset//2,len(data[offset:offset+254])//2))+data[offset:offset+254]
             for offset in range(0,len(data),254)]
 
 
@@ -580,13 +600,15 @@ class PreparedScene:
     fog_table: bytes | None = None
     fog_shift: int = 12
     colored_fog: bool = False
+    config: GPUConfig = GPU_80
 
 
-def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | None = None, *, _record_builder=None) -> PreparedScene:
+def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | None = None, *, _record_builder=None, config=GPU_80) -> PreparedScene:
     """CPU-only work: safe to run on a worker while the serial owner waits."""
     started=time.perf_counter()
     if fog is not None and not isinstance(fog,Fog): raise ValueError('fog must be a Fog configuration')
-    quantized,scale=pack_triangles(triangles,return_scale=True)
+    config=gpu_config(config)
+    quantized,scale=pack_triangles(triangles,return_scale=True,config=config)
     if _record_builder is None:
         records=prepare_records(quantized);keys=tuple(t.cache_key for t in triangles);extra_features=0
     else:
@@ -612,8 +634,8 @@ def prepare_scene(triangles: list[Triangle], background: int = 0, fog: Fog | Non
     if any(t.gouraud or any(v.color is not None for v in t.vertices) for t in triangles): features|=FEATURE_GOURAUD
     if any(v.color is not None for t in triangles for v in t.vertices): features|=FEATURE_VERTEX_COLOR
     if any(t.wrap is not None for t in triangles): features|=FEATURE_WRAP
-    bins=tuple(bin_packets(records))
-    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(keys),fog_table,fog_shift,bool(fog and background))
+    bins=tuple(bin_packets(records,config))
+    return PreparedScene(records,background,features,(time.perf_counter()-started)*1000,bins,tuple(keys),fog_table,fog_shift,bool(fog and background),config)
 
 
 def initialize_serial_framing(port):
@@ -660,9 +682,10 @@ class Client:
                     self.serial.open()
             # Legacy firmware reports three slots; allow HELLO so feature
             # negotiation can explain the required atlas firmware update.
-            if len(info) != 16 or info[1] != 1 or info[2] not in (64,80) or info[3] not in (1,3):
+            if len(info) != 16 or info[1] != 1 or info[2] not in (80,106) or info[3] not in (1,3):
                 raise ValueError('unsupported FPGA capabilities')
             self.primitive_limit=info[2]
+            self.config=gpu_config(info[2])
             self.capabilities = dict(zip(('width','height','baud','line_limit','line_clocks'),
                                         struct.unpack_from('<HHIHH',info,4)))
             if self.capabilities['width']!=RENDER_WIDTH:
@@ -690,6 +713,8 @@ class Client:
             profile['command_cpu_ms']=(time.thread_time()-cpu_started)*1000
 
     def _command(self, opcode, payload, profile):
+        if opcode==FRAME_STREAM and len(payload)>getattr(self,'config',GPU_80).max_frame_payload:
+            raise ValueError('frame payload exceeds the selected GPU configuration limit')
         sequence=self.sequence; self.sequence=(sequence+1)&65535
         packet_started=time.perf_counter()
         packet=b'\0'+encode_packet(opcode,sequence,payload)
@@ -775,11 +800,11 @@ class Client:
             self.last_profile=profile
 
     def upload_atlas(self, indices: bytes, palette: bytes):
-        if len(indices)!=128*160 or len(palette)!=512:
-            raise ValueError('atlas needs 20480 indices and 256 RGB565 palette entries')
+        if len(indices)!=128*getattr(self,'config',GPU_80).atlas_height or len(palette)!=512:
+            raise ValueError(f'atlas needs {128*getattr(self,'config',GPU_80).atlas_height} indices and 256 RGB565 palette entries')
         if not self.get_features() & FEATURE_ATLAS:
             raise RuntimeError('indexed atlas requires the updated FPGA bitstream; run make gowin and make program')
-        for payload in atlas_packets(indices,palette): self.command(WRITE_TEXTURE,payload)
+        for payload in atlas_packets(indices,palette,config=getattr(self,'config',GPU_80)): self.command(WRITE_TEXTURE,payload)
 
     def upload_palette(self,start: int,colors: bytes):
         """Update a contiguous range in the existing shared RGB565 palette."""
@@ -802,9 +827,10 @@ class Client:
         return self._features
 
     def present(self, triangles: list[Triangle], background: int = 0, fog: Fog | None = None) -> dict:
-        return self.present_prepared(prepare_scene(triangles,background,fog))
+        return self.present_prepared(prepare_scene(triangles,background,fog,config=getattr(self,'config',GPU_80)))
 
     def present_prepared(self, scene: PreparedScene, transfer=None) -> dict:
+        if scene.config != getattr(self,'config',GPU_80): raise ValueError('scene GPU configuration does not match the FPGA')
         if len(scene.records)>getattr(self,"primitive_limit",64):
             raise ValueError("scene exceeds FPGA primitive capacity")
         if scene.features and self.get_features() & scene.features != scene.features:
@@ -839,9 +865,10 @@ def palette_payload(start,colors):
     return struct.pack('<BHB',1,start,count)+colors
 
 
-def atlas_packets(indices: bytes, palette: bytes):
+def atlas_packets(indices: bytes, palette: bytes, *, config=GPU_80):
     """WRITE_TEXTURE targets: 0 = byte indices, 1 = RGB565 palette words."""
-    if len(indices)!=20480 or len(palette)!=512: raise ValueError('invalid atlas size')
+    config=gpu_config(config)
+    if len(indices)!=128*config.atlas_height or len(palette)!=512: raise ValueError('invalid atlas size')
     for target,data,stride,chunk_size in ((1,palette,2,126),(0,indices,1,252)):
         for offset in range(0,len(data)//stride,chunk_size):
             chunk=data[offset*stride:(offset+chunk_size)*stride]

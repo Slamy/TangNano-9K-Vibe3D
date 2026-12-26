@@ -45,7 +45,11 @@ module video_core #(parameter UART_BAUD=3000000) (
     reg error_render, error_pixel;
     (* async_reg="true" *) reg [1:0] pixel_fault_sync;
     assign deadline_error = error_pixel || error_sync[1];
+`ifdef VIBE3D_GPU_106
+    wire [11:0] descriptor_address;
+`else
     wire [10:0] descriptor_address;
+`endif
     wire [31:0] descriptor_data;
     wire [8:0] bin_address;
     wire large_scene;

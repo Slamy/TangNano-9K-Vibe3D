@@ -1,3 +1,4 @@
+`include "rtl/render_config.svh"
 `timescale 1ns/1ps
 // COBS transport. Streaming may stage inactive RAM before CRC, never commit it.
 module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
@@ -139,7 +140,11 @@ module serial_link #(parameter CLOCK_HZ=63000000, BAUD=3000000) (
         payload_end<=payload_length[13:0]+14'd6;
         crc_high_index<=payload_length[13:0]+14'd7;
         packet_size<=payload_length[13:0]+14'd8;
+`ifdef VIBE3D_GPU_106
+        length_valid<=payload_length<=(stream_mode ? 13312 : 256);
+`else
         length_valid<=payload_length<=(stream_mode ? 10240 : 256);
+`endif
     end
     // Scene retains reply_data through transmission and until the next
     // non-replayed response. Use that same storage for cached ACK bodies.

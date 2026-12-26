@@ -10,23 +10,23 @@ def rgb565(image):
     p=np.asarray(image.convert('RGB'),dtype=np.uint16)
     return ((p[:,:,0]>>3)<<11)|((p[:,:,1]>>2)<<5)|(p[:,:,2]>>3)
 
-def encode(colors):
+def encode(colors, height=HEIGHT):
     colors=np.asarray(colors,dtype=np.uint16)
-    if colors.shape!=(HEIGHT,WIDTH): raise ValueError('atlas must be 128x160')
+    if colors.shape!=(height,WIDTH): raise ValueError(f'atlas must be 128x{height}')
     palette,indices=np.unique(colors,return_inverse=True)
     if len(palette)>256: raise ValueError(f'atlas needs {len(palette)} colours; maximum is 256')
     return indices.astype(np.uint8).tobytes(),np.pad(palette,(0,256-len(palette))).astype('<u2').tobytes()
 
-def decode(indices,palette):
-    return np.frombuffer(palette,dtype='<u2')[np.frombuffer(indices,dtype=np.uint8)].reshape(HEIGHT,WIDTH)
+def decode(indices,palette, height=HEIGHT):
+    return np.frombuffer(palette,dtype='<u2')[np.frombuffer(indices,dtype=np.uint8)].reshape(height,WIDTH)
 
-def uv(u,v,x=0,y=0,width=64,height=64):
+def uv(u,v,x=0,y=0,width=64,height=64,*,atlas_height=HEIGHT):
     # Endpoints lie inside the tile, including at the reciprocal ROM's small
     # approximation error. There is no filtering or runtime subtexture state.
-    return ((x+.5+u*(width-1))/WIDTH,(y+.5+v*(height-1))/HEIGHT)
+    return ((x+.5+u*(width-1))/WIDTH,(y+.5+v*(height-1))/atlas_height)
 
-def diagnostic_uv(u,v,tile=0):
-    return uv(u,v,(tile%2)*64,(tile//2)*64)
+def diagnostic_uv(u,v,tile=0,*,atlas_height=HEIGHT):
+    return uv(u,v,(tile%2)*64,(tile//2)*64,atlas_height=atlas_height)
 
 def slug_atlas(source,out):
     source,out=Path(source),Path(out)
@@ -56,11 +56,11 @@ def slug_atlas(source,out):
     print(f'Atlas: {WIDTH}x{HEIGHT}, {len(np.unique(colors))} RGB565 colours, {len(indices)+len(palette)} bytes')
 
 
-def image_atlas(path):
+def image_atlas(path, height=HEIGHT):
     """Convert a complete atlas image on the host; nearest palette quantization."""
-    image=Image.open(path).convert('RGB').resize((WIDTH,HEIGHT),Image.Resampling.NEAREST)
+    image=Image.open(path).convert('RGB').resize((WIDTH,height),Image.Resampling.NEAREST)
     colors=rgb565(image)
     if len(np.unique(colors))>256:
         image=image.quantize(colors=256,dither=Image.Dither.NONE)
         colors=rgb565(image)
-    return encode(colors)
+    return encode(colors,height)

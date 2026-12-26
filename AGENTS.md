@@ -2,6 +2,10 @@
 
 This project is a scanline 3D renderer for the Tang Nano 9K. It renders without a framebuffer. Preserve rendering throughput and full-width 640×480 output when making changes, unless the user requests a tradeoff. Prefer moving scene preparation to the host; the FPGA should concentrate on rasterization.
 
+## GPU presets
+
+The supported build-time presets are `GPU_CONFIG=80` (80 primitives, 128×160 atlas; default) and `GPU_CONFIG=106` (106 primitives, 128×128 atlas). The FPGA is synthesized for one preset without runtime compatibility hardware. Live clients detect the preset from HELLO; offline previews may select `--gpu-config`. The slug requires preset 80. Preserve both presets and their separate build artifacts when changing the renderer.
+
 ## FPGA compatibility and protocol
 
 - Do not add FPGA compatibility modes or legacy protocol paths that consume resources. Update the host and tests to match the current FPGA design instead. If a change requires an incompatible bitstream, state that clearly.
@@ -11,7 +15,7 @@ This project is a scanline 3D renderer for the Tang Nano 9K. It renders without 
 ## Builds and verification
 
 - The device is resource constrained. Check placed Gowin timing and the utilization report after substantive RTL changes; simulation alone does not establish hardware timing. Report the worst setup slack and any tight margin, as well as resource changes when relevant.
-- Use an isolated build directory for experiments so the existing production bitstream is not overwritten. `make program` programs `impl/pnr/vibe3d.fs`; check which bitstream is being programmed before suggesting or running it. Do not imply that a generated bitstream has been tested on the physical board unless it has been.
+- Use an isolated build directory for experiments so the existing production bitstream is not overwritten. `make program GPU_CONFIG=80` or `make program GPU_CONFIG=106` programs that preset's timing-validated build; check the selected preset and artifact before suggesting or running it. Do not imply that a generated bitstream has been tested on the physical board unless it has been.
 - Useful checks include `make fog`, `make homogeneous`, `make tunnel-seams`, `make stream-unit`, `make dither-unit`, and the Python host tests. `make cutoff` sweeps multiple clock phases and can take considerably longer. The full `make test` also requires Icarus Verilog.
 - Historical legacy-command fixtures in `tools/serial_fixtures.py` are not current protocol tests. That module also contains the software rasterizer used by active fixtures; retain that functionality.
 

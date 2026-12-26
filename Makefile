@@ -6,6 +6,12 @@ IVERILOG ?= iverilog
 VVP ?= vvp
 YOSYS ?= yosys
 JOBS ?= 4
+GPU_CONFIG ?= 80
+ifeq ($(filter $(GPU_CONFIG),80 106),)
+$(error GPU_CONFIG must be 80 or 106)
+endif
+override RENDER_WIDTH := 640
+
 GOWIN_HOME ?= /opt/GOWIN/IDE
 CORE = rtl/depth_line_ram.sv rtl/edge_estimate.sv rtl/frame_stream.sv rtl/fragments.sv rtl/renderer.sv rtl/uart.sv rtl/serial_link.sv rtl/scene.sv
 VIDEO = $(CORE) rtl/video_core.sv
@@ -45,6 +51,7 @@ edge-walker: | build
 slug-assets:
 	$(PYTHON) tools/import_slug.py "$(PS1SLUG_SOURCE)"
 slug-host: | build
+	$(PYTHON) sim/test_gpu_configs.py > build/gpu_config_host_test.log 2>&1
 	$(PYTHON) sim/test_slug.py > build/slug_host_test.log 2>&1
 build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lighting.py tools/atlas.py tools/vibe3d.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
 
@@ -52,6 +59,7 @@ build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lightin
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/slug.commands | tee build/slug_test.log
 host: | build
+	$(PYTHON) sim/test_gpu_configs.py > build/gpu_config_host_test.log 2>&1
 	$(PYTHON) sim/test_capacity.py > build/capacity_host_test.log 2>&1
 	$(PYTHON) sim/test_dither.py > build/dither_host_test.log 2>&1
 	$(PYTHON) sim/test_vertex_colors.py > build/vertex_colors_host_test.log 2>&1
@@ -76,11 +84,16 @@ lint: $(ASSETS) | build
 synth: $(ASSETS) | build
 	$(YOSYS) -Q -T -p 'read_verilog -sv $(RTL); synth_gowin -top top; stat' > build/synthesis.log 2>&1
 gowin: $(ASSETS)
-	GOWIN_HOME="$(GOWIN_HOME)" bash tools/gowin.sh
-	$(PYTHON) tools/check_timing.py impl/pnr/vibe3d.tr
+	GOWIN_HOME="$(GOWIN_HOME)" $(PYTHON) tools/build_gpu.py --gpu-config $(GPU_CONFIG) --render-width $(RENDER_WIDTH)
+
 program:
-	openFPGALoader -b tangnano9k impl/pnr/vibe3d.fs
+	$(PYTHON) tools/check_timing.py build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/validated/vibe3d.tr
+	openFPGALoader -b tangnano9k build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/validated/vibe3d.fs
+ifeq ($(GPU_CONFIG),106)
+test: host gpu-test
+else
 test: startup units serializer hdmi host slug-host serial stream stream-unit dsp-unit dither-unit depth-ram capacity cutoff guard-band homogeneous lint
+endif
 clean:
 	rm -rf build impl
 
@@ -108,10 +121,18 @@ stream: host build/stream.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/stream.commands --profile | tee build/stream_test.log
 
 .PHONY: stream-unit
+ifeq ($(GPU_CONFIG),106)
+build/gpu-106/stream_unit_obj/Vstream_unit: Makefile rtl/frame_stream.sv rtl/render_config.svh sim/stream_unit.sv | build
+	mkdir -p build/gpu-106
+	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-WIDTH -DVIBE3D_GPU_106 --top-module stream_unit --Mdir build/gpu-106/stream_unit_obj rtl/frame_stream.sv sim/stream_unit.sv > build/gpu-106/stream-unit-compile.log 2>&1
+stream-unit: build/gpu-106/stream_unit_obj/Vstream_unit
+	$< | tee build/gpu-106/stream-unit-test.log
+else
 build/stream_unit_obj/Vstream_unit: Makefile rtl/frame_stream.sv sim/stream_unit.sv | build
 	$(VERILATOR) --binary --timing --assert -j $(JOBS) -Wno-WIDTH --top-module stream_unit --Mdir build/stream_unit_obj rtl/frame_stream.sv sim/stream_unit.sv > build/stream_unit_compile.log 2>&1
 stream-unit: build/stream_unit_obj/Vstream_unit
 	$< | tee build/stream_unit_test.log
+endif
 
 .PHONY: dsp-unit
 build/gowin-dsp-model.v: tools/dsp_model.py $(GOWIN_HOME)/simlib/gw1n/prim_sim.v | build
@@ -139,6 +160,7 @@ eyes: build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 1 build/eyes/scene.commands --profile | tee build/eyes/rtl-test.log
 
 terrain-host: | build
+	$(PYTHON) sim/test_gpu_configs.py > build/gpu_config_host_test.log 2>&1
 	$(PYTHON) sim/test_terrain.py 2>&1 | tee build/terrain_host_test.log
 terrain: terrain-host build/serial_obj/Vserial_harness
 	$(PYTHON) tools/terrain_fixtures.py
@@ -179,6 +201,7 @@ native-capacity: build/ram_serial_obj/Vserial_harness build/primitive80/scene.co
 
 .PHONY: tunnel tunnel-host
 tunnel-host: | build
+	$(PYTHON) sim/test_gpu_configs.py > build/gpu_config_host_test.log 2>&1
 	$(PYTHON) sim/test_tunnel.py > build/tunnel_host_test.log 2>&1
 	$(PYTHON) sim/test_homogeneous_probe.py > build/homogeneous_probe_test.log 2>&1
 	$(PYTHON) sim/test_homogeneous_rtl_trial.py > build/homogeneous_rtl_trial_test.log 2>&1
@@ -227,7 +250,20 @@ homogeneous: build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 7 build/homogeneous-production/live.commands --profile --max-cycles=1980 | tee build/homogeneous-production/live-test.log
 
 .PHONY: triangles
+ifeq ($(GPU_CONFIG),106)
+triangles: gpu-test
+else
 triangles: build/serial_obj/Vserial_harness
 	$(PYTHON) sim/test_triangles_demo.py
 	$(PYTHON) tools/triangles_fixtures.py
 	build/serial_obj/Vserial_harness 7 build/triangles/scene.commands --profile --max-cycles=1980 | tee build/triangles/rtl-test.log
+endif
+
+.PHONY: gpu-test gpu-harness
+gpu-harness:
+	mkdir -p build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)
+	$(VERILATOR) --cc --exe --build -j $(JOBS) $(VFLAGS) $(if $(filter 106,$(GPU_CONFIG)),-DVIBE3D_GPU_106,) --top-module serial_harness --Mdir build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/serial_obj $(VIDEO) sim/serial_harness.sv $(CURDIR)/sim/serial.cpp > build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/compile.log 2>&1
+gpu-test: gpu-harness stream-unit
+	$(PYTHON) sim/test_gpu_configs.py
+	$(PYTHON) tools/gpu_config_fixtures.py --gpu-config $(GPU_CONFIG)
+	build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/fixtures/scene.commands --profile --max-cycles=1980 | tee build/gpu-$(GPU_CONFIG)/width-$(RENDER_WIDTH)/rtl-test.log

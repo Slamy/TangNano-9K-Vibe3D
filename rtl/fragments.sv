@@ -35,7 +35,11 @@ module fragments #(parameter DITHER=1) (
     wire [17:0] z0;
 
     reg [17:0] reciprocal[0:1023];
+`ifdef VIBE3D_GPU_106
+    reg [7:0] atlas0[0:4095],atlas1[0:4095],atlas2[0:4095],atlas3[0:4095];
+`else
     reg [7:0] atlas0[0:4095],atlas1[0:4095],atlas2[0:4095],atlas3[0:4095],atlas4[0:4095];
+`endif
     reg [15:0] palette[0:255];
     initial begin
         $readmemh("assets/reciprocal.hex", reciprocal);
@@ -43,7 +47,10 @@ module fragments #(parameter DITHER=1) (
         $readmemh("assets/atlas_1.hex", atlas1);
         $readmemh("assets/atlas_2.hex", atlas2);
         $readmemh("assets/atlas_3.hex", atlas3);
+`ifdef VIBE3D_GPU_106
+`else
         $readmemh("assets/atlas_4.hex", atlas4);
+`endif
         $readmemh("assets/palette.hex", palette);
 
 
@@ -174,7 +181,10 @@ module fragments #(parameter DITHER=1) (
                 1: atlas1[texture_address[11:0]]<=texture_data[7:0];
                 2: atlas2[texture_address[11:0]]<=texture_data[7:0];
                 3: atlas3[texture_address[11:0]]<=texture_data[7:0];
+`ifdef VIBE3D_GPU_106
+`else
                 4: atlas4[texture_address[11:0]]<=texture_data[7:0];
+`endif
                 default: begin end
             endcase
         end
@@ -183,7 +193,11 @@ module fragments #(parameter DITHER=1) (
             1: index9<=atlas1[address8[11:0]];
             2: index9<=atlas2[address8[11:0]];
             3: index9<=atlas3[address8[11:0]];
+`ifdef VIBE3D_GPU_106
+            default: index9<=0;
+`else
             default: index9<=atlas4[address8[11:0]];
+`endif
         endcase
         red11<=shaded_color[23:16]*gain10+{background[15:11],3'b0}*fog_inverse10;
         green11<=shaded_color[15:8]*gain10+{background[10:5],2'b0}*fog_inverse10;
@@ -242,11 +256,15 @@ module fragments #(parameter DITHER=1) (
             pu7 <= !wrap_uv && |shifted_u[35:8] ? 8'd255 : shifted_u[7:0];
             pv7 <= !wrap_uv && |shifted_v[35:8] ? 8'd255 : shifted_v[7:0];
             pass7 <= pass6;
-            // Quotients have eight fractional bits: U*128, V*160.
+            // Quotients have eight fractional bits; V scales to the selected atlas height.
             if(wrap_uv)
                 address8 <= {wrap_region[14:7] | {1'b0,(tex_v[7:1] >> wrap_region[20:18])},
                              wrap_region[6:0] | (tex_u[7:1] >> wrap_region[17:15])};
+`ifdef VIBE3D_GPU_106
+            else address8 <= {1'b0,tex_v[7:1],tex_u[7:1]};
+`else
             else address8 <= {scaled_v[10:3],tex_u[7:1]};
+`endif
             pass8 <= pass7;
             pass9 <= pass8;
             pass10<=pass9;

@@ -1,0 +1,590 @@
+--- a/rtl/scene.sv
++++ b/rtl/scene.sv
+@@ -4,7 +4,7 @@
+ module scene #(parameter CLOCK_HZ=63000000, BAUD=3000000, RENDER_WIDTH=`VIBE3D_RENDER_WIDTH) (
+     input wire clk, reset, frame_start, uart_rx,
+     output wire uart_tx,
+-    input wire [10:0] descriptor_address,
++    input wire [11:0] descriptor_address,
+     input wire renderer_busy,
+     output wire [31:0] descriptor_data,
+     input wire [8:0] bin_address,
+@@ -36,9 +36,9 @@
+     wire [7:0] stream_header_data;
+     wire [3:0] stream_error;
+     wire stream_read_valid,stream_read_bin,stream_write,stream_write_bin;
+-    wire [10:0] stream_read_address,stream_write_address;
++    wire [11:0] stream_read_address,stream_write_address;
+     wire [31:0] stream_word_buffer,stream_write_data;
+-    reg [10:0] scan_address;
++    reg [11:0] scan_address;
+     reg stream_validate,frame_result_ready,frame_replayed;
+     reg [3:0] frame_status;
+     reg word_last,scan_last_descriptor,scan_bin_phase;
+@@ -51,7 +51,7 @@
+     // Descriptor reads have two RAM stages. Bins use the existing texture
+     // data register as a delay while streaming, when texture writes are idle.
+     wire [31:0] stream_read_data=stream_bin_tags[1] ? {16'd0,texture_data} : descriptor_data;
+-    wire [10:0] front_address=stream_descriptor_grant ? stream_read_address : descriptor_address;
++    wire [11:0] front_address=stream_descriptor_grant ? stream_read_address : descriptor_address;
+     wire [8:0] front_bin_address=stream_bin_grant ? stream_read_address[8:0] : bin_address;
+     always @(posedge clk) begin
+         if(reset) begin stream_read_tags<=0;stream_bin_tags<=0;end
+@@ -73,10 +73,10 @@
+         .write_valid(stream_write),.write_bin(stream_write_bin),.write_address(stream_write_address),.write_data(stream_write_data));
+     // Four 512-word banks per scene preserve simple aligned 32-bit accesses
+     // and the original two-clock descriptor read latency.
+-    (* ram_style="block" *) reg [31:0] d00[0:511],d01[0:511],d02[0:511],d03[0:511];
+-    (* ram_style="block" *) reg [31:0] d10[0:511],d11[0:511],d12[0:511],d13[0:511];
+-    reg [31:0] r00,r01,r02,r03,r10,r11,r12,r13;
+-    reg [1:0] select0,select1;
++    (* ram_style="block" *) reg [31:0] d00[0:511],d01[0:511],d02[0:511],d03[0:511],d04[0:511];
++    (* ram_style="block" *) reg [31:0] d10[0:511],d11[0:511],d12[0:511],d13[0:511],d14[0:511];
++    reg [31:0] r00,r01,r02,r03,r04,r10,r11,r12,r13,r14;
++    reg [2:0] select0,select1;
+     (* ram_style="block" *) reg [15:0] band_masks[0:1023];
+     reg [31:0] data0;
+     reg [31:0] data1;
+@@ -91,33 +91,35 @@
+     wire [9:0] physical_main_bin={active_bank,front_bin_address};
+     wire [9:0] physical_back_bin={back_bank,back_bin_address};
+     reg upload_write;
+-    reg [10:0] upload_address;
+-    reg [10:0] descriptor_base;
++    reg [11:0] upload_address;
++    reg [11:0] descriptor_base;
+     wire memory_write=upload_write;
+     wire [31:0] memory_data=stream_word_buffer;
+-    wire [10:0] inactive_address=scan_address;
+-    wire [10:0] address0=active_bank ? inactive_address : front_address;
+-    wire [10:0] address1=active_bank ? front_address : inactive_address;
++    wire [11:0] inactive_address=scan_address;
++    wire [11:0] address0=active_bank ? inactive_address : front_address;
++    wire [11:0] address1=active_bank ? front_address : inactive_address;
+     always @(posedge clk) begin
+-        if(memory_write && !back_bank) case(upload_address[10:9])
++        if(memory_write && !back_bank) case(upload_address[11:9])
+             0:d00[upload_address[8:0]]<=memory_data;
+             1:d01[upload_address[8:0]]<=memory_data;
+             2:d02[upload_address[8:0]]<=memory_data;
+             3:d03[upload_address[8:0]]<=memory_data;
++            4:d04[upload_address[8:0]]<=memory_data;
+             default: begin end
+         endcase
+-        if(memory_write && back_bank) case(upload_address[10:9])
++        if(memory_write && back_bank) case(upload_address[11:9])
+             0:d10[upload_address[8:0]]<=memory_data;
+             1:d11[upload_address[8:0]]<=memory_data;
+             2:d12[upload_address[8:0]]<=memory_data;
+             3:d13[upload_address[8:0]]<=memory_data;
++            4:d14[upload_address[8:0]]<=memory_data;
+             default: begin end
+         endcase
+-        r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]]; r03<=d03[address0[8:0]];
+-        r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]]; r13<=d13[address1[8:0]];
+-        select0<=address0[10:9]; select1<=address1[10:9];
+-        data0<=select0==0 ? r00 : (select0==1 ? r01 : (select0==2 ? r02 : r03));
+-        data1<=select1==0 ? r10 : (select1==1 ? r11 : (select1==2 ? r12 : r13));
++        r00<=d00[address0[8:0]]; r01<=d01[address0[8:0]]; r02<=d02[address0[8:0]]; r03<=d03[address0[8:0]]; r04<=d04[address0[8:0]];
++        r10<=d10[address1[8:0]]; r11<=d11[address1[8:0]]; r12<=d12[address1[8:0]]; r13<=d13[address1[8:0]]; r14<=d14[address1[8:0]];
++        select0<=address0[11:9]; select1<=address1[11:9];
++        data0<=select0==0 ? r00 : (select0==1 ? r01 : (select0==2 ? r02 : (select0==3 ? r03 : r04)));
++        data1<=select1==0 ? r10 : (select1==1 ? r11 : (select1==2 ? r12 : (select1==3 ? r13 : r14)));
+         if(bin_write) begin
+             band_masks[physical_back_bin]<=bin_write_data;
+             back_bin_data<=bin_write_data;
+@@ -176,8 +178,8 @@
+         slot_invalid<=payload_data>1;
+         texture_header_invalid<=payload_data==0 || payload_data>(texture_id==1 ? 252/2 : 252) ||
+             payload_length!={7'd0,expected_texture_length} ||
+-            texture_offset>=(texture_id==1 ? 256 : 20480) ||
+-            texture_end>(texture_id==1 ? 256 : 20480);
++            texture_offset>=(texture_id==1 ? 256 : 16384) ||
++            texture_end>(texture_id==1 ? 256 : 16384);
+     end
+     reg building, poisoned;
+     reg [6:0] triangle_count;
+@@ -243,22 +245,8 @@
+     reg [8:0] bin_offset;
+     reg [15:0] allowed_bin,allowed_low;
+     reg allowed_group_before,allowed_group_equal;
+-    wire [8:0] bin_words=triangle_count>64 ? 9'd300 : 9'd240;
+-    // 16 and 256 are both 1 modulo 5. Small nibble lookups avoid the
+-    // long constant-divider path while preserving the validation latency.
+-    function automatic [2:0] mod5_nibble(input [3:0] value);
+-        case(value)
+-            0,5,10,15: mod5_nibble=0;
+-            1,6,11: mod5_nibble=1;
+-            2,7,12: mod5_nibble=2;
+-            3,8,13: mod5_nibble=3;
+-            default: mod5_nibble=4;
+-        endcase
+-    endfunction
+-    wire [3:0] mod5_sum={1'b0,mod5_nibble(bin_offset[3:0])}+
+-        {1'b0,mod5_nibble(bin_offset[7:4])}+{3'd0,bin_offset[8]};
+-    wire [3:0] mod5_offset=mod5_sum>=5 ? mod5_sum-4'd5 : mod5_sum;
+-    wire [2:0] bin_group=triangle_count>64 ? mod5_offset[2:0] : {1'b0,bin_offset[1:0]};
++    wire [8:0] bin_words=triangle_count>64 ? 9'd360 : 9'd240;
++    wire [2:0] bin_group=triangle_count>64 ? bin_offset % 6 : {1'b0,bin_offset[1:0]};
+     always @(posedge clk) begin
+         for(integer i=0;i<16;i=i+1) allowed_low[i]<=triangle_count[3:0]>i;
+         allowed_group_before<=triangle_count[6:4]>bin_group;
+@@ -324,7 +312,7 @@
+                     reply_data<=0; reply_data[7:0]<=reply_status;
+                     case(reply_kind)
+                         1: begin
+-                            reply_data[15:8]<=1; reply_data[23:16]<=80; reply_data[31:24]<=1;
++                            reply_data[15:8]<=1; reply_data[23:16]<=96; reply_data[31:24]<=1;
+                             reply_data[47:32]<=RENDER_WIDTH; reply_data[63:48]<=480;
+                             reply_data[95:64]<=BAUD; reply_data[111:96]<=`VIBE3D_LINE_ISSUE_LIMIT;
+                             reply_data[127:112]<=2000; reply_length<=16;
+@@ -451,7 +439,7 @@
+                         if(word_index>=2 && word_index<=4) prepared_extra<=prepared_extra || (|word_buffer[31:18]);
+                         if(word_index==2) prepared_q<=word_buffer[17:0];
+                         if(word_last) begin
+-                            word_index<=0;descriptor_base<=descriptor_base+11'd24;clear_index<=clear_index+1'b1;
++                            word_index<=0;descriptor_base<=descriptor_base+12'd24;clear_index<=clear_index+1'b1;
+                             if(scan_last_descriptor) begin bin_offset<=0;back_bin_address<=0;state<=SCAN_BIN_READ;end
+                             else state<=SCAN_READ;
+                         end else begin word_index<=word_index+1'b1;state<=SCAN_READ;end
+--- a/rtl/frame_stream.sv
++++ b/rtl/frame_stream.sv
+@@ -19,12 +19,12 @@
+     output wire [7:0] fog_data,
+     output reg read_valid,
+     output wire read_bin,
+-    output reg [10:0] read_address,
++    output reg [11:0] read_address,
+     input wire read_ready,read_response,
+     input wire [31:0] read_data,
+     output reg [31:0] word_buffer,
+     output wire write_valid,write_bin,
+-    output reg [10:0] write_address,
++    output reg [11:0] write_address,
+     output wire [31:0] write_data
+ );
+     localparam [4:0] IDLE=5'd0;
+@@ -59,7 +59,7 @@
+         target_large<=target_count>64;active_large<=active_count>64;
+     end
+     reg target_next_low,target_current_low,base_low_ok,base_ok;
+-    reg [7:0] source_base;
++    reg [8:0] source_base;
+     reg [6:0] record_index;
+     reg word_load;
+     reg [31:0] word_value;
+@@ -85,7 +85,7 @@
+             header_take<=byte_accept && (state==HEADER);
+             if(byte_accept && (state==HEADER)) begin header_index<=header_cursor;header_data<=byte_data;end
+         end
+-        block_last_word<=word_index==(is_bin ? (target_large ? 149 : 119) : 23);
++        block_last_word<=word_index==(is_bin ? (target_large ? 179 : 119) : 23);
+         record_last<=record_index+7'd1==target_count;
+         scene_empty<=target_count==0;
+     end
+@@ -104,10 +104,10 @@
+     always @(posedge clk) begin
+         if(reset) begin read_address<=0;write_address<=0;word_buffer<=0;end
+         else begin
+-            if(state==LOAD) write_address<=is_bin ? {2'd0,word_index,1'b0} :
++            if(state==LOAD) write_address<=is_bin ? {3'd0,word_index,1'b0} :
+                 ({5'd0,record_index}<<4)+({5'd0,record_index}<<3)+word_index;
+             else if(state==WRITE_LO && is_bin) write_address[0]<=1;
+-            if((state==LOAD)) read_address<=is_bin ? {2'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
++            if((state==LOAD)) read_address<=is_bin ? {3'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
+             else if((state==WAIT_LO) && read_response && is_bin) read_address[0]<=1;
+             if(word_load) word_buffer<=word_value;
+         end
+@@ -116,8 +116,8 @@
+         // The FIFO head is held for a complete clock before it can be popped.
+         // Arithmetic and comparisons finish here, ahead of the FSM enables.
+         byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
+-        source_bad<=keyframe || byte_data>=80 || byte_data>=active_count;
+-        flag_bad<=byte_data>15;count_bad<=byte_data>80;
++        source_bad<=keyframe || byte_data>=96 || byte_data>=active_count;
++        flag_bad<=byte_data>15;count_bad<=byte_data>96;
+         fog_gain_bad<=byte_data>128;fog_shift_bad<=byte_data>12;
+         run_count_bad<=byte_data==0 || byte_data>8;
+         run_end<={1'b0,word_index}+{byte_data,1'b0};
+@@ -186,7 +186,7 @@
+             SOURCE: begin state<=SOURCE; if(byte_accept) begin
+                 if(source_zero_byte) source_zero<=1;
+                 else if(source_bad) fail(2);
+-                else begin source_zero<=0;source_base<=({1'b0,byte_data[6:0]}<<1)+{1'b0,byte_data[6:0]}; end
++                else begin source_zero<=0;source_base<=({2'b0,byte_data[6:0]}<<1)+{2'b0,byte_data[6:0]}; end
+                 if(source_zero_byte || !source_bad) state<=CONTROL;
+             end
+             end
+@@ -196,7 +196,7 @@
+             end
+             end
+             RUN: begin state<=RUN; if(byte_accept) begin
+-                if(run_count_bad || run_end>(is_bin ? (target_large ? 150 : 120) : 24)) fail(2);
++                if(run_count_bad || run_end>(is_bin ? (target_large ? 180 : 120) : 24)) fail(2);
+                 else begin run_words<={byte_data[3:0],1'b0};mask<=0;state<=LOAD; end
+             end
+             end
+--- a/rtl/renderer.sv
++++ b/rtl/renderer.sv
+@@ -13,7 +13,7 @@
+     input wire [3:0] fog_shift,
+     input wire [5:0] fog_address,
+     input wire [7:0] fog_data,
+-    output wire [10:0] descriptor_address,
++    output wire [11:0] descriptor_address,
+     output wire descriptor_read,bin_read,
+     input wire [31:0] descriptor,
+     output wire [8:0] bin_address,
+@@ -60,7 +60,7 @@
+     reg [15:0] fetch_mask;
+     reg [2:0] fetch_group;
+     reg [8:0] band_base;
+-    reg [10:0] fetch_base;
++    reg [11:0] fetch_base;
+     reg [4:0] fetch_word;
+     reg [31:0] fetched_data;
+     reg outside_y;
+@@ -85,7 +85,7 @@
+     assign descriptor_address=fetch_base+fetch_word;
+     // Compute the band stride once when accepting a line, before bin reads.
+     always @(posedge clk) if(line_start && !busy)
+-        band_base<=large_scene ? {1'b0,line_y[8:3],2'b00}+{3'd0,line_y[8:3]} :
++        band_base<=large_scene ? {1'b0,line_y[8:3],2'b00}+{2'd0,line_y[8:3],1'b0} :
+             {1'b0,line_y[8:3],2'b00};
+     assign bin_address=band_base+fetch_group;
+     // This buffer has no reset value: it is consumed only after a complete
+@@ -115,14 +115,14 @@
+         end else case(fetch_state)
+             PF_SCAN: begin
+                 if(fetch_mask==0) begin
+-                    if(fetch_group==(large_scene ? 4 : 3)) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
++                    if(fetch_group==(large_scene ? 5 : 3)) begin fetch_exhausted<=1;fetch_state<=PF_IDLE;end
+                     else begin
+                         fetch_group<=fetch_group+1'b1;
+-                        fetch_base<=fetch_group==0 ? 11'd384 : (fetch_group==1 ? 11'd768 : (fetch_group==2 ? 11'd1152 : 11'd1536));
++                        fetch_base<=fetch_group==0 ? 12'd384 : (fetch_group==1 ? 12'd768 : (fetch_group==2 ? 12'd1152 : (fetch_group==3 ? 12'd1536 : 12'd1920)));
+                         fetch_state<=PF_BIN_WAIT;
+                     end
+                 end
+-                else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24; end
++                else if(!fetch_mask[0]) begin fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+12'd24; end
+                 else begin fetch_word<=0; fetch_issuing<=1; fetch_state<=PF_READ; end
+             end
+             PF_BIN_WAIT: fetch_state<=PF_BIN_SETTLE;
+@@ -138,12 +138,12 @@
+                     // controlling the wide candidate-mask update at word one.
+                     if(fetch_tag3==1 && outside_y) begin
+                         fetch_issuing<=0; fetch_mask<=fetch_mask>>1;
+-                        fetch_base<=fetch_base+11'd24; fetch_state<=PF_SCAN;
++                        fetch_base<=fetch_base+12'd24; fetch_state<=PF_SCAN;
+                     end else if(fetch_tag3==23) fetch_state<=PF_READY;
+                 end
+             end
+             PF_READY: if(take_descriptor) begin
+-                fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+11'd24;
++                fetch_mask<=fetch_mask>>1; fetch_base<=fetch_base+12'd24;
+                 fetch_state<=PF_SCAN;
+             end
+             default: begin end
+--- a/rtl/fragments.sv
++++ b/rtl/fragments.sv
+@@ -34,7 +34,7 @@
+     // One true dual-port block; both full-word ports clear a pixel each.
+     wire [17:0] z0;
+     reg [17:0] reciprocal[0:1023];
+-    reg [7:0] atlas0[0:4095],atlas1[0:4095],atlas2[0:4095],atlas3[0:4095],atlas4[0:4095];
++    reg [7:0] atlas0[0:4095],atlas1[0:4095],atlas2[0:4095],atlas3[0:4095];
+     reg [15:0] palette[0:255];
+     initial begin
+         $readmemh("/home/andre/GIT/Vibe3DTang/assets/reciprocal.hex", reciprocal);
+@@ -42,7 +42,6 @@
+         $readmemh("/home/andre/GIT/Vibe3DTang/assets/atlas_1.hex", atlas1);
+         $readmemh("/home/andre/GIT/Vibe3DTang/assets/atlas_2.hex", atlas2);
+         $readmemh("/home/andre/GIT/Vibe3DTang/assets/atlas_3.hex", atlas3);
+-        $readmemh("/home/andre/GIT/Vibe3DTang/assets/atlas_4.hex", atlas4);
+         $readmemh("/home/andre/GIT/Vibe3DTang/assets/palette.hex", palette);
+ 
+     end
+@@ -172,7 +171,6 @@
+                 1: atlas1[texture_address[11:0]]<=texture_data[7:0];
+                 2: atlas2[texture_address[11:0]]<=texture_data[7:0];
+                 3: atlas3[texture_address[11:0]]<=texture_data[7:0];
+-                4: atlas4[texture_address[11:0]]<=texture_data[7:0];
+                 default: begin end
+             endcase
+         end
+@@ -181,7 +179,7 @@
+             1: index9<=atlas1[address8[11:0]];
+             2: index9<=atlas2[address8[11:0]];
+             3: index9<=atlas3[address8[11:0]];
+-            default: index9<=atlas4[address8[11:0]];
++            default: index9<=0;
+         endcase
+         red11<=shaded_color[23:16]*gain10+{background[15:11],3'b0}*fog_inverse10;
+         green11<=shaded_color[15:8]*gain10+{background[10:5],2'b0}*fog_inverse10;
+@@ -244,7 +242,7 @@
+             if(wrap_uv)
+                 address8 <= {wrap_region[14:7] | {1'b0,(tex_v[7:1] >> wrap_region[20:18])},
+                              wrap_region[6:0] | (tex_u[7:1] >> wrap_region[17:15])};
+-            else address8 <= {scaled_v[10:3],tex_u[7:1]};
++            else address8 <= {1'b0,tex_v[7:1],tex_u[7:1]};
+             pass8 <= pass7;
+             pass9 <= pass8;
+             pass10<=pass9;
+--- a/rtl/video_core.sv
++++ b/rtl/video_core.sv
+@@ -44,7 +44,7 @@
+     reg error_render, error_pixel;
+     (* async_reg="true" *) reg [1:0] pixel_fault_sync;
+     assign deadline_error = error_pixel || error_sync[1];
+-    wire [10:0] descriptor_address;
++    wire [11:0] descriptor_address;
+     wire [31:0] descriptor_data;
+     wire [8:0] bin_address;
+     wire large_scene;
+--- a/rtl/serial_link.sv
++++ b/rtl/serial_link.sv
+@@ -139,7 +139,7 @@
+         payload_end<=payload_length[13:0]+14'd6;
+         crc_high_index<=payload_length[13:0]+14'd7;
+         packet_size<=payload_length[13:0]+14'd8;
+-        length_valid<=payload_length<=(stream_mode ? 10240 : 256);
++        length_valid<=payload_length<=(stream_mode ? 12288 : 256);
+     end
+     // Scene retains reply_data through transmission and until the next
+     // non-replayed response. Use that same storage for cached ACK bodies.
+--- a/tools/vibe3d.py
++++ b/tools/vibe3d.py
+@@ -30,10 +30,10 @@
+ FEATURE_PIXEL_FOG = 8192
+ FEATURE_FOG_DITHER = 16384
+ FEATURE_HOMOGENEOUS = 32768
+-MAX_PRIMITIVES = 80
++MAX_PRIMITIVES = 96
+ NO_COST_PREDICTION = 65535
+ FRAME_STREAM = 0x16
+-MAX_FRAME_PAYLOAD = 10240
++MAX_FRAME_PAYLOAD = 12288
+ DRAW_PREPARED = 0x14
+ WRITE_BINS = 0x15
+ BEGIN_SCENE, DRAW_TRIANGLES, PRESENT, ABORT_SCENE, WRITE_TEXTURE = 0x10, 0x11, 0x12, 0x13, 0x20
+@@ -223,9 +223,9 @@
+     if not isinstance(region,(tuple,list)) or len(region)!=4 or any(not isinstance(n,int) for n in region):
+         raise ValueError('wrap needs integer atlas x, y, width, height')
+     x,y,w,h=region
+-    if not (0<=x<128 and 0<=y<160 and 1<=w<=128 and 1<=h<=128):
++    if not (0<=x<128 and 0<=y<128 and 1<=w<=128 and 1<=h<=128):
+         raise ValueError('wrap region is outside the atlas')
+-    if w&(w-1) or h&(h-1) or x%w or y%h or x+w>128 or y+h>160:
++    if w&(w-1) or h&(h-1) or x%w or y%h or x+w>128 or y+h>128:
+         raise ValueError('wrap region must be power-of-two sized, aligned and inside the atlas')
+     return x|(y<<7)|((8-w.bit_length())<<15)|((8-h.bit_length())<<18)
+ 
+@@ -312,7 +312,7 @@
+ 
+ def pack_triangles(triangles: list[Triangle], *, return_scale=False):
+     if len(triangles) > MAX_PRIMITIVES:
+-        raise ValueError('at most 80 triangles after clipping')
++        raise ValueError('at most 96 triangles after clipping')
+     if not triangles:
+         return ([], 262144.) if return_scale else []
+     vertices = [v for t in triangles for v in t.vertices]
+@@ -551,8 +551,8 @@
+ 
+ def prepare_bins(records):
+     """Sixty bands, preserving the four-group wire format up to 64 slots."""
+-    if len(records)>MAX_PRIMITIVES: raise ValueError('at most 80 descriptors')
+-    groups=5 if len(records)>64 else 4
++    if len(records)>MAX_PRIMITIVES: raise ValueError('at most 96 descriptors')
++    groups=6 if len(records)>64 else 4
+     masks=[0]*(60*groups)
+     for index,record in enumerate(records):
+         lo,hi=struct.unpack_from('<HH',record)
+@@ -662,7 +662,7 @@
+                     self.serial.open()
+             # Legacy firmware reports three slots; allow HELLO so feature
+             # negotiation can explain the required atlas firmware update.
+-            if len(info) != 16 or info[1] != 1 or info[2] not in (64,80) or info[3] not in (1,3):
++            if len(info) != 16 or info[1] != 1 or info[2] != 96 or info[3] not in (1,3):
+                 raise ValueError('unsupported FPGA capabilities')
+             self.primitive_limit=info[2]
+             self.capabilities = dict(zip(('width','height','baud','line_limit','line_clocks'),
+@@ -777,8 +777,8 @@
+             self.last_profile=profile
+ 
+     def upload_atlas(self, indices: bytes, palette: bytes):
+-        if len(indices)!=128*160 or len(palette)!=512:
+-            raise ValueError('atlas needs 20480 indices and 256 RGB565 palette entries')
++        if len(indices)!=128*128 or len(palette)!=512:
++            raise ValueError('atlas needs 16384 indices and 256 RGB565 palette entries')
+         if not self.get_features() & FEATURE_ATLAS:
+             raise RuntimeError('indexed atlas requires the updated FPGA bitstream; run make gowin and make program')
+         for payload in atlas_packets(indices,palette): self.command(WRITE_TEXTURE,payload)
+@@ -843,7 +843,7 @@
+ 
+ def atlas_packets(indices: bytes, palette: bytes):
+     """WRITE_TEXTURE targets: 0 = byte indices, 1 = RGB565 palette words."""
+-    if len(indices)!=20480 or len(palette)!=512: raise ValueError('invalid atlas size')
++    if len(indices)!=16384 or len(palette)!=512: raise ValueError('invalid atlas size')
+     for target,data,stride,chunk_size in ((1,palette,2,126),(0,indices,1,252)):
+         for offset in range(0,len(data)//stride,chunk_size):
+             chunk=data[offset*stride:(offset+chunk_size)*stride]
+--- a/tools/frame_codec.py
++++ b/tools/frame_codec.py
+@@ -60,7 +60,7 @@
+ 
+ 
+ def bins_image(scene):
+-    words=300 if len(scene.records)>64 else 240
++    words=360 if len(scene.records)>64 else 240
+     data=bytearray(words*2);covered=0
+     for p in scene.bins:
+         if len(p)<2: raise ValueError('short bin packet')
+@@ -92,7 +92,7 @@
+ 
+ 
+ def prepare_transfer(scene, base, generation):
+-    if len(scene.records)>80 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
++    if len(scene.records)>96 or any(len(d)!=96 for d in scene.records): raise ValueError('invalid descriptor image')
+     if requires_keyframe(scene,base): base=None
+     lookup={key:i for i,key in enumerate(scene_keys(base))} if base is not None else {}
+     out=bytearray()
+@@ -100,7 +100,7 @@
+         source=lookup.get(key,128)
+         out.append(source)
+         out.extend(patch_words(record,base.records[source] if source!=128 else ZERO_RECORD))
+-    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else bytes(600 if len(scene.records)>64 else 480)))
++    out.extend(patch_words(bins_image(scene),bins_image(base) if base is not None else bytes(720 if len(scene.records)>64 else 480)))
+     return PreparedTransfer(scene,bytes(out),generation,base is None)
+ 
+ 
+@@ -121,7 +121,7 @@
+ def decode_transfer(payload, base, generation):
+     if len(payload)<8: raise ValueError('short frame header')
+     flags,count,bg,bgen,target=struct.unpack_from('<BBHHH',payload)
+-    if flags>15 or count>80 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
++    if flags>15 or count>96 or target!=(generation+1)&65535: raise ValueError('invalid frame header')
+     keyframe=bool(flags&1)
+     fogged=bool(flags&2)
+     if (keyframe and bgen!=0) or (not keyframe and (base is None or bgen!=generation)): raise ValueError('wrong frame baseline')
+@@ -137,6 +137,6 @@
+         elif keyframe or source>=len(base.records): raise ValueError('invalid source descriptor')
+         else: original=base.records[source]
+         record,cursor=unpatch_words(payload,cursor,original);records.append(record)
+-    bins,cursor=unpatch_words(payload,cursor,bytes(600 if count>64 else 480) if keyframe else bins_image(base))
++    bins,cursor=unpatch_words(payload,cursor,bytes(720 if count>64 else 480) if keyframe else bins_image(base))
+     if cursor!=len(payload): raise ValueError('trailing frame data')
+     return tuple(records),bins,bg,target
+--- a/tools/triangles_demo.py
++++ b/tools/triangles_demo.py
+@@ -16,7 +16,7 @@
+                     FRAME_STREAM, Client, Triangle, Vertex, encode_packet,
+                     pack_triangles, prepare_scene)
+ 
+-COUNT = 80
++COUNT = 96
+ PERIOD = 12.0
+ BACKGROUND = 0x0843
+ 
+@@ -33,8 +33,8 @@
+         phase = 2*math.pi*(seconds % PERIOD)/PERIOD
+         triangles = []
+         for i in range(COUNT):
+-            col, row = i % 10, i // 10
+-            cx, cy = 32 + col*64, 30 + row*60
++            col, row = i % 12, i // 12
++            cx, cy = (col+.5)*640/12, 30 + row*60
+             # Integer multiples give a repeatable 12-second loop. Both
+             # directions and different phases make each triangle distinct.
+             speed = (1 + i % 3) * (-1 if (i // 3) % 2 else 1)
+@@ -42,8 +42,8 @@
+             vertices = []
+             for corner in range(3):
+                 theta = angle + corner*2*math.pi/3
+-                x = (cx + 22*math.cos(theta))*RENDER_WIDTH/640
+-                y = cy + 22*math.sin(theta)
++                x = (cx + 19*math.cos(theta))*RENDER_WIDTH/640
++                y = cy + 19*math.sin(theta)
+                 color = rgb565(i/COUNT + corner/3)
+                 vertices.append(Vertex(x, y, .125, color=color))
+             triangles.append(Triangle(tuple(vertices), texture=None,
+--- a/tools/triangles_fixtures.py
++++ b/tools/triangles_fixtures.py
+@@ -26,9 +26,9 @@
+         reference.raster(pack_triangles(model.triangles(seconds)), BACKGROUND).astype('<u2').tofile(capture)
+         command(FRAME_STREAM, transfer_payload(transfer), capture)
+         base = scene
+-    command(GET_STATUS, count=80)
++    command(GET_STATUS, count=96)
+     (out/'scene.commands').write_text('\n'.join(lines)+'\n')
+-    print(f'{len(lines)} commands; six 80-triangle streamed frames and pixel references')
++    print(f'{len(lines)} commands; six 96-triangle streamed frames and pixel references')
+ 
+ 
+ if __name__ == '__main__':
+--- a/sim/test_triangles_demo.py
++++ b/sim/test_triangles_demo.py
+@@ -30,8 +30,8 @@
+                     self.assertTrue(0 < v.x < RENDER_WIDTH and 0 < v.y < 480)
+                     self.assertTrue(math.isfinite(v.inv_z) and v.inv_z > 0)
+                     # No triangle can enter another cell.
+-                    self.assertLess(abs(v.x*640/RENDER_WIDTH - (32+(i%10)*64)), 23)
+-                    self.assertLess(abs(v.y - (30+(i//10)*60)), 23)
++                    self.assertLess(abs(v.x*640/RENDER_WIDTH - ((i%12+.5)*640/12)), 23)
++                    self.assertLess(abs(v.y - (30+(i//12)*60)), 23)
+         self.assertEqual(pack_triangles(model.triangles(0)), pack_triangles(model.triangles(PERIOD)))
+         self.assertNotEqual(pack_triangles(model.triangles(0)), pack_triangles(model.triangles(1)))
+         with self.assertRaises(ValueError):
+@@ -49,10 +49,10 @@
+ 
+     def test_capability_rejection(self):
+         client = Mock(primitive_limit=64, transport_name='stream')
+-        with self.assertRaisesRegex(RuntimeError, '80 primitive slots'):
++        with self.assertRaisesRegex(RuntimeError, '96 primitive slots'):
+             check_capabilities(client)
+         client.get_features.assert_not_called()
+-        client.primitive_limit = 80
++        client.primitive_limit = 96
+         client.get_features.return_value = FEATURE_STREAM
+         with self.assertRaisesRegex(RuntimeError, 'vertex-colour'):
+             check_capabilities(client)
+--- /dev/null
++++ b/tools/trial96_fixtures.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python3
++"""Exercise 96 slots, bank crossings, source 95 and stream recovery."""
++from pathlib import Path
++import dataclasses
++from frame_codec import prepare_transfer, transfer_payload
++from triangles_demo import BACKGROUND, RotatingTriangles
++from vibe3d import FRAME_STREAM, GET_STATUS, encode_packet, prepare_scene, pack_triangles
++import serial_fixtures as reference
++
++out=Path('build/trial96');out.mkdir(parents=True,exist_ok=True)
++lines=[]; generation=0; base=None; sequence=0
++
++def command(op,payload=b'',status=0,capture='-'):
++    global sequence
++    lines.append(f'{status} {encode_packet(op,sequence,payload).hex()} {capture} -1 {generation}')
++    sequence+=1
++
++def commit(triangles,name):
++    global generation,base
++    scene=prepare_scene(triangles,BACKGROUND)
++    transfer=prepare_transfer(scene,base,generation)
++    if name=='reversed': assert transfer.body[0]==95
++    capture=str(out/(name+'.rgb565'))
++    reference.raster(pack_triangles(triangles),BACKGROUND).astype('<u2').tofile(capture)
++    generation+=1;command(FRAME_STREAM,transfer_payload(transfer),capture=capture);base=scene
++
++triangles=RotatingTriangles().triangles(0)
++commit(triangles,'all96')
++commit(list(reversed(triangles)),'reversed')
++payload=bytearray(transfer_payload(prepare_transfer(base,base,generation)));payload[1]=97
++command(FRAME_STREAM,bytes(payload),status=4)
++command(GET_STATUS,capture=str(out/'reversed.rgb565'))
++commit(triangles[:64],'small64')
++commit(triangles,'back96')
++command(GET_STATUS)
++(out/'scene.commands').write_text('\n'.join(lines)+'\n')
++print('96 slots, source 95, count 97 rejection, 64/96 transitions and recovery')

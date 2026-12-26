@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import serial_demo
+from vibe3d import GPU_80
 from vibe3d import prepare_scene
 
 
@@ -25,6 +26,7 @@ class CubeLoopTests(unittest.TestCase):
         clock = Clock()
 
         class Device:
+            config=GPU_80
             capabilities = {'baud': 3_000_000}
             transport_name = transport
             def __init__(self): self.frames = []; self.atlases = []
@@ -43,8 +45,8 @@ class CubeLoopTests(unittest.TestCase):
                 return dict(generation=len(self.frames), cycles=None)
         device = Device()
 
-        def prepare(triangles):
-            result = prepare_scene(triangles)
+        def prepare(triangles, **kwargs):
+            result = prepare_scene(triangles, **kwargs)
             clock.now += .002
             return result
 

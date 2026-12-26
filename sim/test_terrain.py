@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 from terrain_demo import Terrain, surface, prepare_frame, init_worker, worker_frame, main
+from vibe3d import GPU_80
 from vibe3d import RENDER_WIDTH, pack_triangles, encode_packet, FRAME_STREAM
 from frame_codec import bins_image, transfer_payload, decode_transfer
 
@@ -91,6 +92,7 @@ class TerrainTests(unittest.TestCase):
     def test_live_loop_prefetch_and_generation_recovery(self):
         # Exercise the real spawned worker and CLI without a serial device.
         class ClientStub:
+            config=GPU_80
             capabilities={'baud':3000000};transport_name='stream'
             def __init__(self):
                 self.scene=None;self.generation=0;self.bases=[];self.uploads=[]

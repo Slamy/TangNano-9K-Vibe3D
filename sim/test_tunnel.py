@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
 from atlas import decode
 from frame_codec import bins_image, decode_transfer, transfer_payload
 from tunnel_demo import Tunnel, SPACING, SPEED, NEAR, SOLID_GREY, parse_background, prepare_frame, init_worker, worker_frame, main
+from vibe3d import GPU_80
 from vibe3d import RENDER_WIDTH, Vertex, Triangle, Client, FEATURE_GOURAUD, FEATURE_HOMOGENEOUS, pack_triangles, prepare_scene, guard_band_order
 from demo_timing import usb_latency_timer
 
@@ -269,6 +270,7 @@ class TunnelTests(unittest.TestCase):
 
     def test_live_loop_recovers_prefetch_baseline(self):
         class Device:
+            config=GPU_80
             capabilities = {'baud': 3_000_000}; primitive_limit = 80; transport_name = 'stream'
             def __init__(self): self.scene = None; self.generation = 0; self.bases = []; self.feature_seen = []
             def __enter__(self): return self

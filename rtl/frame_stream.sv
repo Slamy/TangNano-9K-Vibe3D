@@ -1,3 +1,4 @@
+`include "rtl/render_config.svh"
 `timescale 1ns/1ps
 // Word-pair XOR patches. Baselines always come from the immutable active scene.
 // A private scratch word keeps byte rotations off the Scene validation path.
@@ -19,12 +20,20 @@ module frame_stream (
     output wire [7:0] fog_data,
     output reg read_valid,
     output wire read_bin,
+`ifdef VIBE3D_GPU_106
+    output reg [11:0] read_address,
+`else
     output reg [10:0] read_address,
+`endif
     input wire read_ready,read_response,
     input wire [31:0] read_data,
     output reg [31:0] word_buffer,
     output wire write_valid,write_bin,
+`ifdef VIBE3D_GPU_106
+    output reg [11:0] write_address,
+`else
     output reg [10:0] write_address,
+`endif
     output wire [31:0] write_data
 );
     localparam [4:0] IDLE=5'd0;
@@ -59,14 +68,22 @@ module frame_stream (
         target_large<=target_count>64;active_large<=active_count>64;
     end
     reg target_next_low,target_current_low,base_low_ok,base_ok;
+`ifdef VIBE3D_GPU_106
+    reg [8:0] source_base;
+`else
     reg [7:0] source_base;
+`endif
     reg [6:0] record_index;
     reg word_load;
     reg [31:0] word_value;
     reg byte_primed;
     reg byte_zero,source_zero_byte,source_bad,flag_bad,count_bad,run_count_bad;
     reg base_low_match,base_high_match,next_low_match,next_high_match,current_low_match,current_high_match;
+`ifdef VIBE3D_GPU_106
+    reg [8:0] run_end,run_limit;
+`else
     reg [8:0] run_end;
+`endif
     reg [2:0] header_cursor;
     reg block_last_word,record_last,scene_empty;
     reg [7:0] word_index;
@@ -76,7 +93,16 @@ module frame_stream (
     reg [15:0] next_generation;
     always @(posedge clk) next_generation<=generation+16'd1;
     wire takes_byte=(state==HEADER) || (state==FOG) || (state==SOURCE) || (state==CONTROL) || (state==RUN) || (state==LITERAL) || (state==FINISH);
+`ifdef VIBE3D_GPU_106
+    // Completion is registered once more to shorten the decoder output path.
+    reg done_internal;
+    always @(posedge clk) if(reset || abort || start) done<=0; else done<=done_internal;
+    assign need_byte=takes_byte && (state!=FINISH || done);
+`define VIBE3D_DONE done_internal
+`else
     assign need_byte=takes_byte;
+`define VIBE3D_DONE done
+`endif
     wire byte_accept=byte_valid && byte_primed;
     assign byte_pop=byte_accept && takes_byte;
     always @(posedge clk) begin
@@ -85,7 +111,12 @@ module frame_stream (
             header_take<=byte_accept && (state==HEADER);
             if(byte_accept && (state==HEADER)) begin header_index<=header_cursor;header_data<=byte_data;end
         end
+`ifdef VIBE3D_GPU_106
+        run_limit<=is_bin ? (target_large ? 210 : 120) : 24;
+        block_last_word<=word_index==(is_bin ? (target_large ? 209 : 119) : 23);
+`else
         block_last_word<=word_index==(is_bin ? (target_large ? 149 : 119) : 23);
+`endif
         record_last<=record_index+7'd1==target_count;
         scene_empty<=target_count==0;
     end
@@ -104,10 +135,18 @@ module frame_stream (
     always @(posedge clk) begin
         if(reset) begin read_address<=0;write_address<=0;word_buffer<=0;end
         else begin
+`ifdef VIBE3D_GPU_106
+            if(state==LOAD) write_address<=is_bin ? {3'd0,word_index,1'b0} :
+`else
             if(state==LOAD) write_address<=is_bin ? {2'd0,word_index,1'b0} :
+`endif
                 ({5'd0,record_index}<<4)+({5'd0,record_index}<<3)+word_index;
             else if(state==WRITE_LO && is_bin) write_address[0]<=1;
+`ifdef VIBE3D_GPU_106
+            if((state==LOAD)) read_address<=is_bin ? {3'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
+`else
             if((state==LOAD)) read_address<=is_bin ? {2'd0,word_index,1'b0} : {source_base,3'd0}+word_index;
+`endif
             else if((state==WAIT_LO) && read_response && is_bin) read_address[0]<=1;
             if(word_load) word_buffer<=word_value;
         end
@@ -116,8 +155,13 @@ module frame_stream (
         // The FIFO head is held for a complete clock before it can be popped.
         // Arithmetic and comparisons finish here, ahead of the FSM enables.
         byte_zero<=byte_data==0;source_zero_byte<=byte_data==128;
+`ifdef VIBE3D_GPU_106
+        source_bad<=keyframe || byte_data>=106 || byte_data>=active_count;
+        flag_bad<=byte_data>15;count_bad<=byte_data>106;
+`else
         source_bad<=keyframe || byte_data>=80 || byte_data>=active_count;
         flag_bad<=byte_data>15;count_bad<=byte_data>80;
+`endif
         fog_gain_bad<=byte_data>128;fog_shift_bad<=byte_data>12;
         run_count_bad<=byte_data==0 || byte_data>8;
         run_end<={1'b0,word_index}+{byte_data,1'b0};
@@ -144,16 +188,16 @@ module frame_stream (
         endcase
     end
     task automatic fail(input [3:0] code);
-        begin error<=code;done<=1;state<=FINISH; end
+        begin error<=code;`VIBE3D_DONE<=1;state<=FINISH; end
     endtask
     always @(posedge clk) begin
         if(reset || abort) begin
-            state<=IDLE;done<=0;error<=0;replay<=0;header_cursor<=0;
+            state<=IDLE;`VIBE3D_DONE<=0;error<=0;replay<=0;header_cursor<=0;
             keyframe<=0;fog_enabled<=0;fog_cursor<=0;source_zero<=0;is_bin<=0;second<=0;source_base<=0;record_index<=0;
             word_index<=0;mask<=0;high_mask<=0;run_words<=0;lane<=0;
             target_next_low<=0;target_current_low<=0;base_low_ok<=0;base_ok<=0;
         end else if(start) begin
-            state<=HEADER;header_cursor<=0;done<=0;error<=0;replay<=0;
+            state<=HEADER;header_cursor<=0;`VIBE3D_DONE<=0;error<=0;replay<=0;
             record_index<=0;word_index<=0;is_bin<=0;run_words<=0;
         end else begin
             state<=0;
@@ -171,7 +215,7 @@ module frame_stream (
                             is_bin<=scene_empty;source_zero<=keyframe;
                             fog_cursor<=0;state<=fog_enabled ? FOG : (scene_empty ? CONTROL : SOURCE);
                         end else if(target_current_low && current_high_match && active_valid) begin
-                            replay<=1;done<=1;state<=FINISH;
+                            replay<=1;`VIBE3D_DONE<=1;state<=FINISH;
                         end else fail(7);
                     end
                     default: begin end
@@ -186,7 +230,11 @@ module frame_stream (
             SOURCE: begin state<=SOURCE; if(byte_accept) begin
                 if(source_zero_byte) source_zero<=1;
                 else if(source_bad) fail(2);
+`ifdef VIBE3D_GPU_106
+                else begin source_zero<=0;source_base<=({2'b0,byte_data[6:0]}<<1)+{2'b0,byte_data[6:0]}; end
+`else
                 else begin source_zero<=0;source_base<=({1'b0,byte_data[6:0]}<<1)+{1'b0,byte_data[6:0]}; end
+`endif
                 if(source_zero_byte || !source_bad) state<=CONTROL;
             end
             end
@@ -196,7 +244,11 @@ module frame_stream (
             end
             end
             RUN: begin state<=RUN; if(byte_accept) begin
+`ifdef VIBE3D_GPU_106
+                if(run_count_bad || run_end>run_limit) fail(2);
+`else
                 if(run_count_bad || run_end>(is_bin ? (target_large ? 150 : 120) : 24)) fail(2);
+`endif
                 else begin run_words<={byte_data[3:0],1'b0};mask<=0;state<=LOAD; end
             end
             end
@@ -232,7 +284,7 @@ module frame_stream (
             ADVANCE: begin state<=ADVANCE; begin
                 if(block_last_word) begin
                     word_index<=0;
-                    if(is_bin) begin done<=1;state<=FINISH;end
+                    if(is_bin) begin `VIBE3D_DONE<=1;state<=FINISH;end
                     else if(record_last) begin is_bin<=1;source_zero<=keyframe;state<=CONTROL;end
                     else begin record_index<=record_index+1'b1;state<=SOURCE;end
                 end else begin
@@ -250,4 +302,5 @@ module frame_stream (
             endcase
         end
     end
+`undef VIBE3D_DONE
 endmodule

@@ -14,7 +14,7 @@ from frame_codec import prepare_transfer, transfer_payload
 from vibe3d import (BAUD, RENDER_WIDTH, FEATURE_STREAM, FEATURE_VERTEX_COLOR, FEATURE_PREPARED, FEATURE_ATLAS,
                     FEATURE_MATERIAL, FEATURE_GOURAUD, FEATURE_PRIMITIVES_80,
                     FRAME_STREAM, Client, Triangle, Vertex, encode_packet,
-                    pack_triangles, prepare_scene)
+                    pack_triangles, prepare_scene, GPU_80, gpu_config)
 
 COUNT = 80
 PERIOD = 12.0
@@ -27,14 +27,19 @@ def rgb565(hue):
 
 
 class RotatingTriangles:
+    def __init__(self, config=GPU_80):
+        self.config=gpu_config(config)
+
     def triangles(self, seconds):
         if not math.isfinite(seconds):
             raise ValueError('seconds must be finite')
         phase = 2*math.pi*(seconds % PERIOD)/PERIOD
         triangles = []
-        for i in range(COUNT):
-            col, row = i % 10, i // 10
-            cx, cy = 32 + col*64, 30 + row*60
+        for i in range(self.config.capacity):
+            columns=10 if self.config.capacity==80 else 14
+            radius=22 if columns==10 else 17
+            col, row = i % columns, i // columns
+            cx, cy = (col+.5)*640/columns, 30 + row*60
             # Integer multiples give a repeatable 12-second loop. Both
             # directions and different phases make each triangle distinct.
             speed = (1 + i % 3) * (-1 if (i // 3) % 2 else 1)
@@ -42,9 +47,9 @@ class RotatingTriangles:
             vertices = []
             for corner in range(3):
                 theta = angle + corner*2*math.pi/3
-                x = (cx + 22*math.cos(theta))*RENDER_WIDTH/640
-                y = cy + 22*math.sin(theta)
-                color = rgb565(i/COUNT + corner/3)
+                x = (cx + radius*math.cos(theta))*RENDER_WIDTH/640
+                y = cy + radius*math.sin(theta)
+                color = rgb565(i/self.config.capacity + corner/3)
                 vertices.append(Vertex(x, y, .125, color=color))
             triangles.append(Triangle(tuple(vertices), texture=None,
                                       cache_key=('rotating-triangle', i)))
@@ -54,7 +59,7 @@ class RotatingTriangles:
         import numpy as np
         from PIL import Image
         from serial_fixtures import raster
-        pixels = raster(pack_triangles(self.triangles(seconds)), BACKGROUND)
+        pixels = raster(pack_triangles(self.triangles(seconds),config=self.config), BACKGROUND)
         rgb = np.stack(((pixels >> 11)*255//31, ((pixels >> 5)&63)*255//63,
                         (pixels & 31)*255//31), axis=-1).astype('uint8')
         path = Path(path)
@@ -62,24 +67,24 @@ class RotatingTriangles:
         Image.fromarray(rgb).resize((640, 480), Image.Resampling.NEAREST).save(path)
 
 
-def prepare_frame(seconds, base=None, generation=None):
+def prepare_frame(seconds, base=None, generation=None, config=GPU_80):
     started = time.perf_counter()
     cpu = time.process_time()
-    scene = prepare_scene(RotatingTriangles().triangles(seconds), BACKGROUND)
+    scene = prepare_scene(RotatingTriangles(config).triangles(seconds), BACKGROUND,config=config)
     transfer = None if generation is None else prepare_transfer(scene, base, generation)
     return scene, transfer, (time.perf_counter()-started)*1000, (time.process_time()-cpu)*1000
 
 
-def benchmark():
+def benchmark(config=GPU_80):
     base = None
     times, sizes = [], []
     for i in range(720):
-        scene, transfer, elapsed, _ = prepare_frame(i/60, base, i)
+        scene, transfer, elapsed, _ = prepare_frame(i/60, base, i, config)
         sizes.append(len(encode_packet(FRAME_STREAM, i, transfer_payload(transfer)))+1)
         times.append(elapsed)
         base = scene
     steady = sorted(sizes[1:])
-    print(f'720 frames; {COUNT} primitives/frame; {PERIOD:g}-second loop')
+    print(f'720 frames; {config.capacity} primitives/frame; {PERIOD:g}-second loop')
     print(f'Preparation + patch: mean {statistics.mean(times):.2f} ms; max {max(times):.2f} ms')
     print(f'Steady stream: mean {statistics.mean(steady):.0f} B; p95 {steady[int(.95*(len(steady)-1))]} B; max {max(steady)} B; keyframe {sizes[0]} B')
     print(f'Request wire at 3 Mbaud: mean {statistics.mean(steady)/300:.2f} ms; max {max(steady)/300:.2f} ms')
@@ -87,14 +92,24 @@ def benchmark():
 
 
 def check_capabilities(client):
-    if client.primitive_limit < COUNT:
-        raise RuntimeError(f'This demo needs {COUNT} primitive slots; FPGA reports {client.primitive_limit}.')
+    if client.primitive_limit not in (80,106):
+        raise RuntimeError(f'This demo requires 80 or 106 primitive slots; FPGA reports {client.primitive_limit}.')
     required = (FEATURE_STREAM | FEATURE_VERTEX_COLOR | FEATURE_PREPARED | FEATURE_ATLAS |
                 FEATURE_MATERIAL | FEATURE_GOURAUD | FEATURE_PRIMITIVES_80)
     if client.get_features() & required != required:
         raise RuntimeError('This demo requires streaming and RGB vertex-colour support; update the FPGA bitstream.')
     # Also gives the standard error for missing streaming support.
     return client.transport_name
+
+
+def select_live_config(client, requested=None):
+    """Use the connected preset and explain when it limits the showcase."""
+    config = client.config
+    if requested is not None and gpu_config(requested) != config:
+        print(f'Warning: requested GPU preset {requested}, but the FPGA reports preset {config.capacity}; using {config.capacity} triangles.')
+    elif config.capacity < 106:
+        print(f'Warning: the FPGA supports {config.capacity} triangles; using {config.capacity} instead of 106.')
+    return config
 
 
 def print_profile(samples):
@@ -114,6 +129,7 @@ def main(argv=None):
     parser.add_argument('--duration', type=float, default=0, help='seconds; zero runs until interrupted')
     parser.add_argument('--seconds', type=float, default=0, help='initial animation time')
     parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--gpu-config', choices=('80','106'), help='GPU preset for offline use; live connections auto-detect')
     parser.add_argument('--preview', type=Path, help='write one PNG without connecting to a board')
     parser.add_argument('--benchmark', action='store_true', help='measure a full animation loop offline')
     args = parser.parse_args(argv)
@@ -123,15 +139,16 @@ def main(argv=None):
     if args.preview and args.benchmark:
         parser.error('--preview and --benchmark cannot be combined')
     if args.preview:
-        RotatingTriangles().preview(args.preview, args.seconds)
+        RotatingTriangles(gpu_config(args.gpu_config or 80)).preview(args.preview, args.seconds)
         print(f'Wrote {args.preview}')
         return
     if args.benchmark:
-        benchmark()
+        benchmark(gpu_config(args.gpu_config or 80))
         return
     with Client(args.port, args.baud) as client:
         transport = check_capabilities(client)
-        print('Connected:', client.capabilities, 'transport:', transport)
+        config=select_live_config(client,args.gpu_config)
+        print('Connected:', client.capabilities, 'GPU preset:', config.capacity, 'transport:', transport)
         initial = client.status()
         start = last = time.monotonic()
         frames = 0
@@ -146,10 +163,10 @@ def main(argv=None):
                     base, generation = client.stream_context()
                     expected = (generation+1) & 65535
                     if pending is None:
-                        pending = worker.submit(prepare_frame, tick-start+args.seconds, base, generation)
+                        pending = worker.submit(prepare_frame, tick-start+args.seconds, base, generation, config)
                     scene, transfer, elapsed, cpu = pending.result()
                     pending = worker.submit(prepare_frame, time.monotonic()-start+period+args.seconds,
-                                            scene, expected)
+                                            scene, expected, config)
                     wait_ms = (time.perf_counter()-waiting)*1000
                     result = client.present_prepared(scene, transfer)
                     if result['generation'] != expected:

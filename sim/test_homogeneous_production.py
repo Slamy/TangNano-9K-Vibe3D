@@ -75,7 +75,7 @@ class HomogeneousProductionTests(unittest.TestCase):
     def test_representation_change_has_no_large_texture_or_light_jump(self):
         import numpy as np
         model=Tunnel(homogeneous=True);key=('homogeneous',0,0,0)
-        lo,hi=8/60,9/60
+        lo,hi=9/60,10/60
         def merged(t):return key in prepare_frame(model,t).scene.cache_keys
         self.assertNotEqual(merged(lo),merged(hi))
         before=merged(lo)
