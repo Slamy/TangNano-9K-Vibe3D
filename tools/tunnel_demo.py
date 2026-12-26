@@ -14,7 +14,7 @@ import time
 from demo_timing import uses_ack_pacing, usb_latency_timer
 from display_aspect import add_aspect_argument, horizontal_factor, preview_width
 from frame_codec import prepare_transfer, transfer_payload
-from serial_demo import clip_polygon
+from clipping import clip_polygon
 from vibe3d import (BAUD, RENDER_WIDTH, Client, Fog, PreparedScene,
                     Triangle, Vertex, FRAME_STREAM, encode_packet, prepare_scene, guard_band_order,
                     FEATURE_HOMOGENEOUS, prepare_record, GPU_80, gpu_config)

@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import vibe3d
 from vibe3d import *
-from serial_demo import cube, clip_polygon
+from cube_demo import cube
+from clipping import clip_polygon
 
 class ProtocolTests(unittest.TestCase):
     def test_experimental_4m_uses_bl702_remapped_request(self):

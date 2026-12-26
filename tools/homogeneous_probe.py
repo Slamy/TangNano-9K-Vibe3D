@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import tunnel_demo
-from serial_demo import clip_polygon
+from clipping import clip_polygon
 
 WIDTH=640
 HEIGHT=480

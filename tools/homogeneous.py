@@ -1,7 +1,7 @@
 """Conservative encoder for negotiated homogeneous half-plane descriptors."""
 import math
 import struct
-from serial_demo import clip_polygon
+from clipping import clip_polygon
 
 WIDTH=640
 HEIGHT=480

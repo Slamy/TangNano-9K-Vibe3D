@@ -13,7 +13,7 @@ python3 -m pip install -r requirements.txt
 make test
 make gowin
 make program
-python3 tools/serial_demo.py --port /dev/ttyUSB1
+python3 tools/cube_demo.py --port /dev/ttyUSB1
 ```
 
 Two compile-time configurations are available. The default `GPU_CONFIG=80` uses the 128×160 atlas needed by the slug; `GPU_CONFIG=106` uses a 128×128 atlas and up to 106 primitives. They have separate source copies, reports and validated bitstreams under `build/gpu-80/width-640/` and `build/gpu-106/width-640/`. Rendering is fixed at 640 pixels wide.
@@ -36,9 +36,9 @@ Use your board's actual serial-device path. List available ports with `python3 -
 The default UART setting is **3,000,000 baud, 8N1**, without hardware flow control. At 63 MHz, each UART bit is exactly 21 render clocks. The `UART_BAUD` top-level parameter can be changed when rebuilding; the client's `--baud` must match. For an older 1 Mbaud bitstream, explicitly pass `--baud 1000000`; the new defaults require programming the rebuilt FPGA. FPGA RX is pin 18 and TX is pin 17, connected to the onboard BL702 USB bridge. No external serial wiring is required.
 
 ```sh
-python3 tools/serial_demo.py --port /dev/ttyUSB1 --duration 20
-python3 tools/serial_demo.py --port /dev/ttyUSB1 --duration 10 --profile
-python3 tools/serial_demo.py --port /dev/ttyUSB1 --texture first.png --texture second.png --texture third.png
+python3 tools/cube_demo.py --port /dev/ttyUSB1 --duration 20
+python3 tools/cube_demo.py --port /dev/ttyUSB1 --duration 10 --profile
+python3 tools/cube_demo.py --port /dev/ttyUSB1 --texture first.png --texture second.png --texture third.png
 ```
 
 At the default 60 FPS, the cube uses VBlank ACKs for pacing on streaming firmware, sharing the pacing rule with the slug and terrain demos. `--profile` reports preparation, patch encoding, wire time, ACK waits and host sleep. Use `--pacing host` to compare the previous timer. Lower requested frame rates retain host pacing.
@@ -242,7 +242,7 @@ Without `wrap`, UVs keep their existing normalized-atlas clamp behaviour. The ho
 To see lit textured and solid faces in one scene:
 
 ```sh
-python3 tools/serial_demo.py --port /dev/ttyUSB1 --lighting --materials mixed
+python3 tools/cube_demo.py --port /dev/ttyUSB1 --lighting --materials mixed
 ```
 
 `--materials solid` selects all solid faces; `textured` is the default. The cube calculates lighting per original face before clipping. Solid triangles skip UV setup and use their base colour while retaining perspective-correct depth testing. Color-key transparency tests the original texture texel or solid base color **before** lighting: a visible sample shaded to black still writes color and depth. The material is held by the span engine until its twelve-clock shader drain completes; no additional block RAM or descriptor bytes are needed. Material scenes require feature bit 3, and the client rejects old firmware before upload. Rebuild and program the matching FPGA bitstream.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-transformed cube: python3 tools/serial_demo.py --port /dev/ttyUSB1."""
+"""Host-transformed cube: python3 tools/cube_demo.py --port /dev/ttyUSB1."""
 
 import argparse
 import math
@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import time
 from atlas import diagnostic_uv, encode as encode_atlas
+from clipping import clip_polygon
 from demo_timing import uses_ack_pacing
 from display_aspect import add_aspect_argument, horizontal_factor
 from vibe3d import face_light, RENDER_WIDTH, Client, DeviceError, Triangle, Vertex, image_texture, prepare_scene
@@ -19,21 +20,6 @@ FACES = (
     (0, 1, 5, 4),
     (2, 6, 7, 3),
 )
-
-
-def clip_polygon(points, distance):
-    result = []
-    previous = points[-1]
-    dp = distance(previous)
-    for point in points:
-        d = distance(point)
-        if (dp >= 0) != (d >= 0):
-            t = dp / (dp - d)
-            result.append(tuple(a + t * (b - a) for a, b in zip(previous, point)))
-        if d >= 0:
-            result.append(point)
-        previous, dp = point, d
-    return result
 
 
 def cube(seconds,lighting=False,materials="textured",atlas_height=160,aspect="4:3"):

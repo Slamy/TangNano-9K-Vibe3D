@@ -5,7 +5,7 @@ import random
 import struct
 import numpy as np
 from vibe3d import *
-from serial_demo import cube
+from cube_demo import cube
 from atlas import decode, diagnostic_uv
 
 SX,SY=np.meshgrid(np.arange(RENDER_WIDTH,dtype=np.int64)*16+8,np.arange(480,dtype=np.int64)*16+8)

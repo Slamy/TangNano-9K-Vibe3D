@@ -52,7 +52,7 @@ slug-assets:
 slug-host: | build
 	$(PYTHON) sim/test_gpu_configs.py > build/gpu_config_host_test.log 2>&1
 	$(PYTHON) sim/test_slug.py > build/slug_host_test.log 2>&1
-build/slug.commands: tools/slug_fixtures.py tools/slug_demo.py tools/eye_lighting.py tools/atlas.py tools/vibe3d.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
+build/slug.commands: rtl/render_config.svh tools/slug_fixtures.py tools/slug_demo.py tools/eye_lighting.py tools/atlas.py tools/vibe3d.py tools/serial_fixtures.py tools/clipping.py $(wildcard assets/slug/*) $(ASSETS) | build
 
 	$(PYTHON) tools/slug_fixtures.py > build/slug-fixtures.log
 slug: slug-host build/slug.commands build/serial_obj/Vserial_harness
@@ -72,7 +72,7 @@ host: | build
 	$(PYTHON) sim/test_eye_lighting.py > build/eye_lighting_test.log 2>&1
 	$(PYTHON) sim/test_stream.py > build/stream_host_test.log 2>&1
 	$(PYTHON) sim/test_pipeline_profile.py > build/pipeline_profile_test.log 2>&1
-	$(PYTHON) sim/test_serial_demo.py > build/serial_demo_host_test.log 2>&1
+	$(PYTHON) sim/test_cube_demo.py > build/cube_demo_host_test.log 2>&1
 	$(PYTHON) sim/test_host.py > build/host_test.log 2>&1
 serial: build/stream.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/stream.commands | tee build/serial_test.log
@@ -114,7 +114,8 @@ fog: build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 1 build/fog/scene.commands --profile | tee build/fog/rtl-test.log
 
 .PHONY: stream
-build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/eye_lighting.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py $(wildcard assets/slug/*) $(ASSETS) | build
+build/stream.commands: tools/stream_fixtures.py tools/frame_codec.py tools/slug_demo.py tools/eye_lighting.py tools/vibe3d.py tools/atlas.py tools/serial_fixtures.py tools/clipping.py $(wildcard assets/slug/*) $(ASSETS) | build
+
 	$(PYTHON) tools/stream_fixtures.py > build/stream-fixtures.log
 stream: host build/stream.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 0 build/stream.commands --profile | tee build/stream_test.log
@@ -186,7 +187,8 @@ depth-ram: build/depth_line_obj/Vdepth_line_ram_test
 	$< | tee build/depth_line_test.log
 
 .PHONY: capacity
-build/primitive80/scene.commands: tools/capacity_fixtures.py tools/terrain_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
+build/primitive80/scene.commands: tools/capacity_fixtures.py tools/terrain_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/clipping.py tools/atlas.py $(ASSETS) | build
+
 	$(PYTHON) tools/capacity_fixtures.py
 capacity: build/serial_obj/Vserial_harness build/primitive80/scene.commands
 	$(PYTHON) sim/test_capacity.py
@@ -205,16 +207,18 @@ tunnel-host: | build
 	$(PYTHON) sim/test_homogeneous_probe.py > build/homogeneous_probe_test.log 2>&1
 	$(PYTHON) sim/test_homogeneous_rtl_trial.py > build/homogeneous_rtl_trial_test.log 2>&1
 	$(PYTHON) sim/test_homogeneous_production.py > build/homogeneous_production_test.log 2>&1
-build/tunnel/final/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/demo_timing.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
+build/tunnel/final/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/clipping.py tools/cube_demo.py tools/demo_timing.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
 	$(PYTHON) tools/tunnel_fixtures.py
-build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
+build/tunnel/peak/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/clipping.py tools/cube_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
+
 	$(PYTHON) tools/tunnel_fixtures.py --peak-only
 tunnel: tunnel-host build/tunnel/final/scene.commands build/tunnel/peak/scene.commands build/serial_obj/Vserial_harness
 	for phase in 0 7 14; do build/serial_obj/Vserial_harness $$phase build/tunnel/final/scene.commands --profile --max-cycles=1800; done | tee build/tunnel/final/rtl-test.log
 	build/serial_obj/Vserial_harness 7 build/tunnel/peak/scene.commands --profile --max-cycles=1800 | tee build/tunnel/peak/rtl-test.log
 
 .PHONY: tunnel-dense
-build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/serial_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
+build/tunnel/dense/scene.commands: tools/tunnel_fixtures.py tools/tunnel_demo.py tools/homogeneous.py tools/homogeneous_reference.py tools/clipping.py tools/cube_demo.py tools/vibe3d.py tools/frame_codec.py tools/serial_fixtures.py tools/atlas.py $(ASSETS) | build
+
 	$(PYTHON) tools/tunnel_fixtures.py --segments 4
 tunnel-dense: tunnel-host build/tunnel/dense/scene.commands build/serial_obj/Vserial_harness
 	build/serial_obj/Vserial_harness 7 build/tunnel/dense/scene.commands --profile --max-cycles=1800 | tee build/tunnel/dense/rtl-test.log
@@ -284,4 +288,3 @@ aspect: gpu-harness
 	$(PYTHON) sim/test_display_aspect.py
 	$(PYTHON) tools/aspect_fixtures.py --gpu-config $(GPU_CONFIG)
 	build/gpu-$(GPU_CONFIG)/width-640/serial_obj/Vserial_harness 7 build/gpu-$(GPU_CONFIG)/width-640/aspect/scene.commands --profile --max-cycles=1960
-

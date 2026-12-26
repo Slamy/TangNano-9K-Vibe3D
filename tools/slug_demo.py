@@ -14,7 +14,7 @@ from pathlib import Path
 import time
 import numpy as np
 from vibe3d import RENDER_WIDTH, Client, DeviceError, FEATURE_COLOR_KEY, FEATURE_RECTANGLE, FEATURE_PREPARED, FEATURE_MATERIAL, FEATURE_ATLAS, FEATURE_GOURAUD, FEATURE_WRAP, FEATURE_PIXEL_FOG, FEATURE_FOG_DITHER, face_light, Triangle, Vertex, Fog, PreparedScene, prepare_scene, GPU_80, gpu_config
-from serial_demo import clip_polygon
+from clipping import clip_polygon
 from atlas import uv as atlas_uv, decode as decode_atlas, GRASS_RECT
 from eye_lighting import SphereEyes, EyePaletteUpdates
 

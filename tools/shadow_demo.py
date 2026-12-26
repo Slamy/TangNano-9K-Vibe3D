@@ -11,7 +11,7 @@ import numpy as np
 from demo_timing import uses_ack_pacing
 from display_aspect import add_aspect_argument, horizontal_factor, preview_width
 from frame_codec import prepare_transfer
-from serial_demo import clip_polygon
+from clipping import clip_polygon
 from triangles_demo import print_profile
 from vibe3d import (BAUD, RENDER_WIDTH, Client, Triangle, Vertex, GPU_80,
                     gpu_config, pack_triangles, prepare_scene)

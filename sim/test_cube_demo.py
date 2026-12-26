@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-import serial_demo
+import cube_demo
 from vibe3d import GPU_80
 from vibe3d import prepare_scene
 
@@ -51,12 +51,12 @@ class CubeLoopTests(unittest.TestCase):
             return result
 
         output = io.StringIO()
-        with patch('serial_demo.Client', return_value=device) as client, \
-             patch('serial_demo.prepare_scene', side_effect=prepare), \
-             patch('serial_demo.time.monotonic', clock.read), \
-             patch('serial_demo.time.perf_counter', clock.read), \
-             patch('serial_demo.time.sleep', clock.sleep), contextlib.redirect_stdout(output):
-            serial_demo.main(['--port', 'test', '--duration', str(duration), '--fps', str(fps),
+        with patch('cube_demo.Client', return_value=device) as client, \
+             patch('cube_demo.prepare_scene', side_effect=prepare), \
+             patch('cube_demo.time.monotonic', clock.read), \
+             patch('cube_demo.time.perf_counter', clock.read), \
+             patch('cube_demo.time.sleep', clock.sleep), contextlib.redirect_stdout(output):
+            cube_demo.main(['--port', 'test', '--duration', str(duration), '--fps', str(fps),
                               '--pacing', pacing, '--transport', transport, '--profile'])
         client.assert_called_once_with('test', 3_000_000, transport=transport)
         self.assertEqual(device.atlases, [(20480, 512)])
@@ -96,9 +96,9 @@ class CubeLoopTests(unittest.TestCase):
     def test_bad_arguments_are_rejected_before_connection(self):
         for args in (['--fps', 'nan'], ['--fps', '0'], ['--duration', '-1'],
                      ['--duration', 'inf'], ['--baud', '0']):
-            with self.subTest(args=args), patch('serial_demo.Client') as client, \
+            with self.subTest(args=args), patch('cube_demo.Client') as client, \
                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
-                serial_demo.main(args)
+                cube_demo.main(args)
             self.assertEqual(error.exception.code, 2)
             client.assert_not_called()
 

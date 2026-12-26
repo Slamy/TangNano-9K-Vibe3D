@@ -12,7 +12,7 @@ from tunnel_demo import Tunnel,prepare_frame as tunnel_frame
 from terrain_demo import Terrain
 from shadow_demo import ShadowScene,prepare_frame as shadow_frame
 from triangles_demo import RotatingTriangles,prepare_frame as triangles_frame
-from serial_demo import cube
+from cube_demo import cube
 
 
 class AspectTests(unittest.TestCase):
